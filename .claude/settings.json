@@ -1,5 +1,8 @@
 {
-  "enabledPlugins": { "telegram@claude-plugins-official": false },
+  "enabledPlugins": {
+    "telegram@claude-plugins-official": false,
+    "supabase@claude-plugins-official": true
+  },
   "env": { "BASH_DEFAULT_TIMEOUT_MS": "600000", "BASH_MAX_TIMEOUT_MS": "1200000" },
   "permissions": {
     "deny": [
