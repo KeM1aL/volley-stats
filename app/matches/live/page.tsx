@@ -47,7 +47,7 @@ import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useMatchApi } from "@/hooks/use-match-api";
 import { MVPAnalysis } from "@/components/matches/stats/mvp-analysis";
 import { cn } from "@/lib/utils";
-import { BarChart3, WifiOff } from "lucide-react";
+import { BarChart3, RotateCcw, WifiOff } from "lucide-react";
 import { MatchScoreDetails } from "@/components/matches/match-score-details";
 import { useLandscape } from "@/hooks/use-landscape";
 import { set } from "lodash";
@@ -56,6 +56,7 @@ import { ScorerClaimDialog, type ClaimPrompt } from "@/components/sync/scorer-cl
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { withLatePlayer } from "@/lib/matches/late-players";
+import { homeAndAwayTeams } from "@/lib/matches/match-teams";
 import { useBeforeUnloadWhenUnsent, useMatchUnsentCount } from "@/hooks/use-unsent-guard";
 import { LAST_LIVE_MATCH_KEY, useLeaveGuard } from "@/components/providers/leave-guard-provider";
 import { isClaimForbidden, type ClaimResult, type ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
@@ -105,7 +106,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const [opponentTeam, setOpponentTeam] = useState<Team>();
   const [isLoading, setIsLoading] = useState(true);
   const [loadingStep, setLoadingStep] = useState(0);
-  const { history, canUndo, canRedo } = useCommandHistory();
+  const history = useCommandHistory();
 
   // Scoring device (spec section 7): a prompt blocks scoring until answered; a lost claim makes the page read-only.
   const [claimPrompt, setClaimPrompt] = useState<ClaimPrompt | null>(null);
@@ -117,6 +118,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   // blocked (with a retry) until a refresh succeeds.
   const [refreshFailed, setRefreshFailed] = useState(false);
   const scoringBlocked = !!lostClaim || !!claimPrompt || refreshing || refreshFailed;
+  const undoAvailable = !scoringBlocked && history.canUndo(matchState);
   // True while this page runs its own claim flow (forced claim, take-back): the background detection
   // of a completed take-back leaves those alone. `refreshRunning` allows one refresh at a time.
   const ownClaimFlow = useRef(false);
@@ -270,22 +272,22 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       match.match_formats = format as MatchFormat;
       if (match.status !== "completed") await ensureScorerClaim();
 
-      const teamDocs = await db.teams
-        .findByIds([match.home_team_id, match.away_team_id])
-        .exec();
-
-      if (!teamDocs || teamDocs.size !== 2) {
+      const teamDocs = homeAndAwayTeams(
+        match,
+        await db.teams.findByIds([match.home_team_id, match.away_team_id]).exec()
+      );
+      if (!teamDocs) {
         throw new LiveLoadError("dataMissing");
       }
-
-      const teams = Array.from(teamDocs.values()).map((doc) => doc.toJSON());
+      const home = teamDocs.home.toJSON();
+      const away = teamDocs.away.toJSON();
       if (teamId !== match.home_team_id && teamId !== match.away_team_id) {
         throw new LiveLoadError("teamNotInMatch");
       }
-      setHomeTeam(teams[0]);
-      setAwayTeam(teams[1]);
-      setManagedTeam(teams.find((team) => team.id === teamId));
-      setOpponentTeam(teams.find((team) => team.id !== teamId));
+      setHomeTeam(home);
+      setAwayTeam(away);
+      setManagedTeam(teamId === home.id ? home : away);
+      setOpponentTeam(teamId === home.id ? away : home);
 
       setLoadingStep(2);
       const playerIds =
@@ -556,11 +558,11 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   const onSetSetupComplete = useCallback(
     async (newSet: Set) => {
-      if (!db || scoringBlocked) return;
+      if (!db || scoringBlocked || history.isBusy()) return;
       const command = new SetSetupCommand(matchState, newSet, db);
 
       try {
-        const newMatchState = await history.executeCommand(command);
+        const newMatchState = await history.executeCommand(command, matchState);
         setMatchState(newMatchState);
       } catch (error) {
         console.error("Failed to complete set setup:", error);
@@ -571,16 +573,16 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState.match, matchState.currentSet, matchState.sets, matchState.setPoints, matchState.points, matchState.setStats, matchState.stats, matchState.setEvents, matchState.events, matchState.score, history, t, scoringBlocked]
+    [db, matchState, history, t, scoringBlocked]
   );
 
   const onSubstitutionRecorded = useCallback(
     async (substitution: Substitution) => {
-      if (!db || scoringBlocked) return;
+      if (!db || scoringBlocked || history.isBusy()) return;
       const command = new SubstitutionCommand(matchState, substitution, db);
 
       try {
-        const newMatchState = await history.executeCommand(command);
+        const newMatchState = await history.executeCommand(command, matchState);
 
         setMatchState(newMatchState);
 
@@ -603,7 +605,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState.match, matchState.currentSet, matchState.sets, matchState.setPoints, matchState.points, matchState.setStats, matchState.stats, matchState.setEvents, matchState.events, matchState.score, history, teamPlayerById, t, scoringBlocked]
+    [db, matchState, history, teamPlayerById, t, scoringBlocked]
   );
 
   // Late players (an existing team member joins the match in progress). `requestLatePlayer` opens the
@@ -660,11 +662,11 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   const onPlayerStatRecorded = useCallback(
     async (stat: PlayerStat) => {
-      if (!db || scoringBlocked) return;
+      if (!db || scoringBlocked || history.isBusy()) return;
 
       const command = new PlayerStatCommand(matchState, stat, db);
       try {
-        const newMatchState = await history.executeCommand(command);
+        const newMatchState = await history.executeCommand(command, matchState);
         void platform.haptics[hapticFor(matchState, newMatchState)]().catch(() => {});
         setMatchState(newMatchState);
         if (newMatchState.match!.status === "completed") {
@@ -679,18 +681,18 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState.match, matchState.currentSet, matchState.sets, matchState.setPoints, matchState.points, matchState.setStats, matchState.stats, matchState.setEvents, matchState.events, matchState.score, history, t, scoringBlocked]
+    [db, matchState, history, t, scoringBlocked]
   );
 
   const onPointRecorded = useCallback(
     async (point: ScorePoint) => {
-      if (!db || scoringBlocked) return;
+      if (!db || scoringBlocked || history.isBusy()) return;
       if (!matchState.currentSet || !matchState.match) return;
 
       const myTeam = managedTeam!.id === point.scoring_team_id;
       const command = new ScorePointCommand(matchState, point, myTeam, db);
       try {
-        const newMatchState = await history.executeCommand(command);
+        const newMatchState = await history.executeCommand(command, matchState);
         void platform.haptics[hapticFor(matchState, newMatchState)]().catch(() => {});
         setMatchState(newMatchState);
         if (newMatchState.match!.status === "completed") {
@@ -705,7 +707,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState.match, matchState.currentSet, matchState.sets, matchState.setPoints, matchState.points, matchState.setStats, matchState.stats, matchState.setEvents, matchState.events, matchState.score, managedTeam?.id, history, t, scoringBlocked]
+    [db, matchState, managedTeam?.id, history, t, scoringBlocked]
   );
 
   const onMatchCompleted = () => {
@@ -724,9 +726,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   };
 
   const handleUndo = async () => {
-    if (scoringBlocked) return;
+    if (history.isBusy()) return;
     try {
-      const state = await history.undo();
+      const state = await history.undo(matchState);
       setMatchState(state);
 
       toast({
@@ -803,6 +805,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
             awayTeam={awayTeam}
           />
         </div>
+
+        {undoAvailable && (
+          <div className="flex justify-center py-2">
+            <Button variant="outline" data-testid="undo-btn" onClick={() => void handleUndo()}>
+              <RotateCcw className="h-4 w-4 mr-2" />
+              {t("live.cancelLastAction")}
+            </Button>
+          </div>
+        )}
 
         <MVPAnalysis
           sets={matchState.sets}
@@ -947,6 +958,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
             playerById={teamPlayerById}
             onComplete={onSetSetupComplete}
             onAddLatePlayer={onAddLatePlayer}
+            onUndo={undoAvailable ? handleUndo : undefined}
           />
         </Card>
       );
@@ -957,7 +969,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         <StatTracker
           onStat={onPlayerStatRecorded}
           onPoint={onPointRecorded}
-          onUndo={handleUndo}
+          onUndo={undoAvailable ? handleUndo : undefined}
           playerById={teamPlayerById}
           opponentTeam={opponentTeam!}
           managedTeam={managedTeam!}

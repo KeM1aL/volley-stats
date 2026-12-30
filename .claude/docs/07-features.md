@@ -27,7 +27,7 @@ Page load
   → db.syncManager.syncMatch(matchId) pulls the match into RxDB (30 s timeout)
 User taps "Point" button
   → ScorePointCommand created
-  → history.executeCommand(command)
+  → history.executeCommand(command, matchState)
   → Command writes score point / set / match to RxDB
   → Returned MatchState stored with setMatchState
   → SyncManager replication pushes to Supabase (when online)
@@ -41,16 +41,16 @@ const { localDb: db } = useLocalDb()
 const [matchState, setMatchState] = useState<MatchState>(initialMatchState)
 
 // Command history for undo/redo
-const { history, canUndo, canRedo } = useCommandHistory()
+const history = useCommandHistory()
 
 // Score a point
 const command = new ScorePointCommand(matchState, point, myTeam, db)
-const newMatchState = await history.executeCommand(command)
+const newMatchState = await history.executeCommand(command, matchState)
 setMatchState(newMatchState)
 
 // Undo last action
 const handleUndo = async () => {
-  const state = await history.undo()
+  const state = await history.undo(matchState)
   setMatchState(state)
 }
 ```

@@ -72,7 +72,7 @@ export function MatchFormatForm({ onSuccess, onCancel }: MatchFormatFormProps) {
       rotation: true,
       point_by_set: 25,
       point_final_set: 15,
-      decisive_point: true,
+      decisive_point: false,
     },
   });
 
@@ -249,6 +249,7 @@ export function MatchFormatForm({ onSuccess, onCancel }: MatchFormatFormProps) {
             <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-md border p-4">
               <FormControl>
                 <Checkbox
+                  data-testid="decisive-point-checkbox"
                   checked={field.value}
                   onCheckedChange={field.onChange}
                   disabled={isSubmitting}

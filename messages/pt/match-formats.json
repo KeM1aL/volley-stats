@@ -13,8 +13,8 @@
     "pointsFinalSet": "Pontos no Jogo Final",
     "enableRotation": "Ativar Rotação",
     "enableRotationDesc": "Jogadores trocam de posição após ganhar o saque",
-    "decisivePoint": "Ponto Decisivo",
-    "decisivePointDesc": "Vencer por 2 pontos ou jogar até ponto decisivo",
+    "decisivePoint": "Terminar o jogo sem dois pontos de diferença",
+    "decisivePointDesc": "Marcada: o jogo termina assim que uma equipa atinge os pontos do jogo, por exemplo 25-24. Desmarcada: são também necessários dois pontos de diferença.",
     "createMatchFormat": "Criar Formato de Jogo",
     "saving": "A guardar...",
     "creating": "A criar..."

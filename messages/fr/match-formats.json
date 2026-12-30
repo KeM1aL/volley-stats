@@ -13,8 +13,8 @@
     "pointsFinalSet": "Points en Set Final",
     "enableRotation": "Activer la Rotation",
     "enableRotationDesc": "Les joueurs tournent de position après avoir gagné le service",
-    "decisivePoint": "Point Décisif",
-    "decisivePointDesc": "Gagner par 2 points ou jouer jusqu'au point décisif",
+    "decisivePoint": "Finir le set sans deux points d'écart",
+    "decisivePointDesc": "Cochée : le set se termine dès qu'une équipe atteint le nombre de points du set, par exemple 25-24. Décochée : il faut aussi deux points d'écart.",
     "createMatchFormat": "Créer Format de Match",
     "saving": "Enregistrement...",
     "creating": "Création..."

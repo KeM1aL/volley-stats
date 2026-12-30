@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
+import { RotateCcw } from "lucide-react";
 import { useLocalDb } from "@/components/providers/local-database-provider";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -46,6 +47,8 @@ type SetSetupProps = {
   setNumber: number;
   onComplete: (set: Set) => Promise<void>;
   onAddLatePlayer?: () => Promise<TeamMember | null>;
+  /** Undoes the last action, usually the point that ended the previous set. Absent when there is nothing to undo. */
+  onUndo?: () => Promise<void>;
 };
 
 export function SetSetup({
@@ -55,8 +58,10 @@ export function SetSetup({
   playerById,
   homeTeam,
   awayTeam,
+  setNumber,
   onComplete,
   onAddLatePlayer,
+  onUndo,
 }: SetSetupProps) {
   const t = useTranslations("matches");
   const tp = useTranslations("players");
@@ -67,6 +72,19 @@ export function SetSetup({
   const [serverTeamId, setServerTeamId] = useState<string | null>(null);
   const [lineup, setLineup] = useState<SetLineup>(emptyLineup);
   const [isLoading, setIsLoading] = useState(false);
+
+  // Same number as in ScorePointCommand, which plays this set to point_final_set.
+  const decidingSet = setNumber === match.match_formats!.sets_to_win * 2 - 1;
+  const asksServingTeam = setNumber === 1 || decidingSet;
+  const setName =
+    setNumber > 1 && decidingSet
+      ? t("sets.tieBreak")
+      : ([
+          t("sets.firstSet"),
+          t("sets.secondSet"),
+          t("sets.thirdSet"),
+          t("sets.fourthSet"),
+        ][setNumber - 1] ?? t("live.set", { number: setNumber }));
 
   const existing = existingPositions(match.match_formats?.format);
   const missingRole = positionsMissingRole(lineup, existing);
@@ -113,7 +131,7 @@ export function SetSetup({
       });
       return;
     }
-    if ((sets.length === 0 || sets.length === 4) && !serverTeamId) {
+    if (asksServingTeam && !serverTeamId) {
       toast({
         variant: "destructive",
         title: tc("errors.generalError"),
@@ -139,7 +157,7 @@ export function SetSetup({
     const set: Set = {
       id: crypto.randomUUID(),
       match_id: match.id,
-      set_number: sets.length + 1,
+      set_number: setNumber,
       home_score: 0,
       away_score: 0,
       status: "live",
@@ -163,17 +181,23 @@ export function SetSetup({
   return (
     <div data-testid="set-setup" className="space-y-6">
       <div>
-        <h2 className="text-lg font-semibold mb-2 md:mb-4">{t("sets.setupTitle", {
-          name: [
-            t("sets.firstSet"),
-            t("sets.secondSet"),
-            t("sets.thirdSet"),
-            t("sets.fourthSet"),
-            t("sets.tieBreak"),
-          ][sets.length] ?? ""
-        })}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 md:mb-4">
+          <h2 className="text-lg font-semibold">{t("sets.setupTitle", { name: setName })}</h2>
+          {onUndo && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="undo-btn"
+              onClick={() => void onUndo()}
+            >
+              <RotateCcw className="h-4 w-4 mr-2" />
+              {t("live.cancelLastAction")}
+            </Button>
+          )}
+        </div>
         <div className="space-y-2">
-          {(sets.length === 0 || sets.length === 4) && (
+          {asksServingTeam && (
             <div className="grid grid-cols-1 gap-4">
               <div>
                 <Label>{t("sets.selectServingTeam")}</Label>

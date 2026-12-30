@@ -13,8 +13,8 @@
     "pointsFinalSet": "Points in Final Set",
     "enableRotation": "Enable Rotation",
     "enableRotationDesc": "Players rotate positions after winning serve",
-    "decisivePoint": "Decisive Point",
-    "decisivePointDesc": "Win by 2 points or play to decisive point",
+    "decisivePoint": "End sets without a two-point lead",
+    "decisivePointDesc": "Checked: a set ends as soon as a team reaches the set's points, for example 25-24. Unchecked: a team must also lead by two points.",
     "createMatchFormat": "Create Match Format",
     "saving": "Saving...",
     "creating": "Creating..."

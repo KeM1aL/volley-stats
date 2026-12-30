@@ -20,7 +20,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { RotateCcw } from "lucide-react";
-import { useCommandHistory } from "@/hooks/use-command-history";
 import { useLandscape } from "@/hooks/use-landscape";
 
 type StatTrackerProps = {
@@ -35,7 +34,8 @@ type StatTrackerProps = {
   playerById: Map<string, TeamMember>;
   onPoint: (point: ScorePoint) => Promise<void>;
   onStat: (stat: PlayerStat) => Promise<void>;
-  onUndo: () => Promise<void>;
+  /** Absent when there is nothing to undo. */
+  onUndo?: () => Promise<void>;
 };
 
 const inGameStatTypes = [StatType.SPIKE, StatType.BLOCK, StatType.DEFENSE];
@@ -73,7 +73,6 @@ export function StatTracker({
   const t = useTranslations("matches");
   const { localDb: db } = useLocalDb();
   const { toast } = useToast();
-  const { canUndo, canRedo } = useCommandHistory();
   const isLandscape = useLandscape();
   const [selectedPlayer, setSelectedPlayer] = useState<TeamMember | null>(null);
   const [availableStatTypes, setAvailableStatTypes] =  useState<StatType[]>(Object.values(StatType));
@@ -346,8 +345,8 @@ export function StatTracker({
             {/* Undo button */}
             <Button
               variant="outline"
-              onClick={() => onUndo()}
-              disabled={isRecording || isLoading}
+              onClick={() => void onUndo?.()}
+              disabled={isRecording || isLoading || !onUndo}
               className="h-7 text-[10px] font-semibold"
             >
               <RotateCcw className="h-3 w-3 mr-1" /> {t("live.undo")}
@@ -498,8 +497,8 @@ export function StatTracker({
         <div className="grid grid-cols-1">
           <Button
             variant="outline"
-            onClick={() => onUndo()}
-            disabled={isRecording || isLoading}
+            onClick={() => void onUndo?.()}
+            disabled={isRecording || isLoading || !onUndo}
             className={cn(
               "min-h-9 sm:min-h-12 md:min-h-14 text-sm sm:text-base md:text-lg font-semibold transition-transform active:scale-95"
             )}

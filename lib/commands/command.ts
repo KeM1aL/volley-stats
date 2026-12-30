@@ -19,16 +19,28 @@ export interface MatchState {
   score: Score;
 }
 
+/**
+ * The actions of this page session that can be undone. A command restores the whole match state from
+ * before it, so the history only applies to the state its last operation returned: once the screen shows
+ * another one (match loaded again, scoring taken over or taken back from another device), undoing an
+ * older command would write a stale score over the match. Its operations take the state on screen.
+ */
 export class CommandHistory {
   private undoStack: Command[] = [];
   private redoStack: Command[] = [];
   private maxSize: number = 50;
+  private lastState: MatchState | null = null;
+  private busy = false;
 
-  async executeCommand(command: Command): Promise<MatchState> {
+  async executeCommand(command: Command, displayed: MatchState): Promise<MatchState> {
+    if (displayed !== this.lastState) this.clear();
+
+    this.busy = true;
     try {
       const state = await command.execute();
       this.undoStack.push(command);
       this.redoStack = []; // Clear redo stack after new command
+      this.lastState = state;
 
       // Maintain max size
       if (this.undoStack.length > this.maxSize) {
@@ -38,51 +50,69 @@ export class CommandHistory {
     } catch (error) {
       console.error('Command execution failed:', error);
       throw error;
+    } finally {
+      this.busy = false;
     }
   }
 
-  async undo(): Promise<MatchState> {
-    const command = this.undoStack.pop();
+  async undo(displayed: MatchState): Promise<MatchState> {
+    const command = this.canUndo(displayed) ? this.undoStack.pop() : undefined;
     // Error identifier maps to translation key: errors.commands.noUndo
     if (!command) throw new Error("noUndo");
 
+    this.busy = true;
     try {
       const state = await command.undo();
       this.redoStack.push(command);
+      this.lastState = state;
       return state;
     } catch (error) {
       console.error('Undo operation failed:', error);
       this.undoStack.push(command); // Restore command to stack
       throw error;
+    } finally {
+      this.busy = false;
     }
   }
 
-  async redo(): Promise<MatchState> {
-    const command = this.redoStack.pop();
+  async redo(displayed: MatchState): Promise<MatchState> {
+    const command = this.canRedo(displayed) ? this.redoStack.pop() : undefined;
     // Error identifier maps to translation key: errors.commands.noRedo
     if (!command) throw new Error("noRedo");
 
+    this.busy = true;
     try {
       const state = await command.execute();
 
       this.undoStack.push(command);
+      this.lastState = state;
       return state;
     } catch (error) {
       console.error('Redo operation failed:', error);
       this.redoStack.push(command); // Restore command to stack
       throw error;
+    } finally {
+      this.busy = false;
     }
   }
 
-  canUndo(): boolean {
-    return this.undoStack.length > 0;
+  /**
+   * An action or an undo is being written: the screen still shows the state from before it, so nothing
+   * else may start (a command built from that state would overlap the running writes).
+   */
+  isBusy(): boolean {
+    return this.busy;
   }
 
-  canRedo(): boolean {
-    return this.redoStack.length > 0;
+  canUndo(displayed: MatchState): boolean {
+    return this.undoStack.length > 0 && displayed === this.lastState;
   }
 
-  clear(): void {
+  canRedo(displayed: MatchState): boolean {
+    return this.redoStack.length > 0 && displayed === this.lastState;
+  }
+
+  private clear(): void {
     this.undoStack = [];
     this.redoStack = [];
   }
