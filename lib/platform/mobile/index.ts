@@ -4,6 +4,7 @@ import { Capacitor } from "@capacitor/core";
 import { Passthrough } from "../shared/passthrough";
 import { createWebPlatform } from "../shared/sync";
 import { supabaseConfig } from "../supabase-config";
+import { boundedFetch } from "../supabase-fetch";
 import type { Platform } from "../types";
 import { saveFileNative } from "./files";
 import { mobileNative } from "./native";
@@ -34,6 +35,7 @@ export const platform: Platform = {
         // Email links are handled by /auth/confirm.
         detectSessionInUrl: false,
       },
+      global: { fetch: boundedFetch },
     });
   },
   ServiceWorker: Passthrough,
