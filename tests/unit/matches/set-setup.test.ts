@@ -182,10 +182,11 @@ describe("the lineup of the set setup", () => {
     await notChosen.click("start-set-btn");
     expect(notChosen.started).toEqual([]);
 
-    const chosen = nextSetSetup("6x6", { setNumber: 5, servingTeamId: AWAY_TEAM_ID });
+    // Home: the team served first in the previous set, so not the one the setup would deduce by itself
+    const chosen = nextSetSetup("6x6", { setNumber: 5, servingTeamId: HOME_TEAM_ID });
     expect(chosen.html()).not.toContain(placeholder);
     await chosen.click("start-set-btn");
-    expect(chosen.started[0]).toMatchObject({ first_server_team_id: AWAY_TEAM_ID, server_team_id: AWAY_TEAM_ID });
+    expect(chosen.started[0]).toMatchObject({ first_server_team_id: HOME_TEAM_ID, server_team_id: HOME_TEAM_ID });
   });
 
   it("offers the rotation at the first set too, away from the button that turns the court drawing", () => {
