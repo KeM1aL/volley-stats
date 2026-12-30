@@ -28,6 +28,8 @@ const neverAnswers = (signal?: AbortSignal | null) =>
   new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
 const refusesTheToken = async () =>
   Response.json({ code: "refresh_token_not_found", message: "Invalid Refresh Token" }, { status: 400 });
+const asksToTryLater = (status: number) => async () =>
+  Response.json({ error_code: "over_request_rate_limit", msg: "Request rate limit reached" }, { status });
 const renewsTheToken = async () => Response.json(sessionExpiringIn(3 * 3600));
 
 type ServerAnswer = (signal?: AbortSignal | null) => Promise<Response>;
@@ -76,6 +78,19 @@ describe("sessionStatus", () => {
     expect(app.events).not.toContain("SIGNED_OUT");
   });
 
+  it.each([429, 408])("keeps an expired session when the server answers %i, and renews it later", async (status) => {
+    const app = openApp(asksToTryLater(status), sessionExpiringIn(-60));
+    const { data, error } = await settled(app.auth.getSession());
+    expect(sessionStatus({ session: data.session, error })).toBe("unreachable");
+    expect(app.storesASession()).toBe(true);
+
+    app.server.answer = renewsTheToken;
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect((await app.auth.getSession()).data.session?.expires_at).toBeGreaterThan(unixSeconds(NOW));
+    expect(app.events).toContain("TOKEN_REFRESHED");
+    expect(app.events).not.toContain("SIGNED_OUT");
+  });
+
   it("is signed out once the server refuses to renew the session", async () => {
     const app = openApp(refusesTheToken, sessionExpiringIn(-60));
     const { data, error } = await settled(app.auth.getSession());
@@ -97,9 +112,16 @@ describe("sessionStatus", () => {
   });
 });
 
+it("shows the server's own error when a password sign-in gets a 429", async () => {
+  const { auth } = openApp(asksToTryLater(429), null);
+  const { error } = await auth.signInWithPassword({ email: "scorer@example.test", password: "secret" });
+  expect(error).toMatchObject({ status: 429, code: "over_request_rate_limit", message: "Request rate limit reached" });
+});
+
 describe("signOutOfDevice", () => {
   it.each([
     ["without network", noNetwork],
+    ["while the server answers 429", asksToTryLater(429)],
     ["while the server never answers", neverAnswers],
   ])("removes an expired session %s, for good", async (_name, serverAnswer) => {
     const app = openApp(serverAnswer, sessionExpiringIn(-60));

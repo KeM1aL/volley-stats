@@ -62,6 +62,17 @@ describe("boundedFetch", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([
+    ["the token refresh", REFRESH_URL, 503],
+    ["a password sign-in", `${SERVER}/auth/v1/token?grant_type=password`, 429],
+    ["a sync request", `${SERVER}/rest/v1/sets`, 429],
+  ])("answers a 429 to %s with the server's body", async (_name, url, status) => {
+    fetchMock.mockResolvedValue(new Response("slow down", { status: 429 }));
+    const response = await boundedFetch(url, { method: "POST", headers: url.includes("/rest/") ? { "x-device-id": "device-a" } : {} });
+    expect(response.status).toBe(status);
+    expect(await response.text()).toBe("slow down");
+  });
+
   it("still lets the caller abort", async () => {
     const caller = new AbortController();
     const outcome = outcomeOf(

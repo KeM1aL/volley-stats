@@ -120,7 +120,7 @@ Replications are never paused: RxDB's retry waits for the `online` event. Reconn
 ✅ **Live match tracking** (scoring, stats, set setup)
 ✅ Player substitutions and other match events
 ✅ Undo/redo operations
-✅ Cold start / reload of the live match page while offline: the service worker serves the page (web only: its copy is kept for 24 h after the last visit), `AuthProvider` uses the profile saved on the device ([lib/auth/user-cache.ts](../../lib/auth/user-cache.ts)), also when the session expired and can't be renewed, and the live page skips the blocking `syncMatch` wait (replication resumes when the connection returns and the session is renewed)
+✅ Cold start / reload of the live match page while offline: the service worker serves the page (web only: its copy is kept for 24 h after it was last fetched from the server), `AuthProvider` uses the profile saved on the device ([lib/auth/user-cache.ts](../../lib/auth/user-cache.ts)), also when the session expired and can't be renewed, and the live page skips the blocking `syncMatch` wait (replication resumes when the connection returns and the session is renewed)
 
 **Requires Online**:
 ❌ Opening a match for the first time on a device
