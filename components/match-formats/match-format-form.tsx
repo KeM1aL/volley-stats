@@ -58,7 +58,7 @@ type MatchFormatFormProps = {
 export function MatchFormatForm({ onSuccess, onCancel }: MatchFormatFormProps) {
   const t = useTranslations("matchFormats");
   const te = useTranslations("enums");
-  const tc = useTranslations("commons");
+  const tc = useTranslations("common");
   const { toast } = useToast();
   const matchFormatApi = useMatchFormatApi();
   const [isSubmitting, setIsSubmitting] = useState(false);
