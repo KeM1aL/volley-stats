@@ -372,9 +372,16 @@ describe("replicateSupabase", () => {
     await db.sets.insert(set as any);
     await waitFor(() => !!server.row("sets", set.id), { message: "set uploaded" });
     await state.awaitInSync();
-    // The anon key (no session): RLS hides the row from the UPDATE (200, `[]`) and from the read-back.
-    signedIn = false;
-    server.hideFromUpdates("sets", (row) => row.id === set.id, { unreadable: true });
+    // The session is lost while the UPDATE is on its way (anon key): RLS hides the row from it (200, `[]`) and from the read-back.
+    server.hideFromUpdates(
+      "sets",
+      (row) => {
+        if (row.id !== set.id) return false;
+        signedIn = false;
+        return true;
+      },
+      { unreadable: true }
+    );
     await db.sets.findOne(set.id).update({ $set: { home_score: 2 } });
     await holdsFor(() => calls.rejected.length === 0, 300, "no rejection while signed out");
     signedIn = true;
@@ -392,17 +399,46 @@ describe("replicateSupabase", () => {
     await db.sets.insert(set as any);
     await waitFor(() => !!server.row("sets", set.id), { message: "set uploaded" });
     await state.awaitInSync();
-    // Lost session: the UPDATE is refused (200, `[]`) but match tables are publicly readable, so the
-    // read-back finds the row unchanged. That is the anon key, not a permanent RLS refusal.
-    signedIn = false;
-    server.hideFromUpdates("sets", (row) => row.id === set.id);
+    // The session is lost while the UPDATE is on its way: it is refused (200, `[]`) but match tables are publicly
+    // readable, so the read-back finds the row unchanged. That is the anon key, not a permanent RLS refusal.
+    server.hideFromUpdates("sets", (row) => {
+      if (row.id !== set.id) return false;
+      signedIn = false;
+      return true;
+    });
     const updates = () => server.log.filter((entry) => entry.table === "sets" && entry.op === "update").length;
     const before = updates();
     await db.sets.findOne(set.id).update({ $set: { home_score: 2 } });
-    await waitFor(() => updates() - before >= 2, { message: "update retried" });
-    expect(calls.rejected).toEqual([]);
+    await waitFor(() => updates() > before, { message: "update refused" });
+    await holdsFor(() => calls.rejected.length === 0, 300, "no rejection while signed out");
     signedIn = true;
     server.showToUpdates("sets");
+    await waitFor(() => server.row("sets", set.id)?.home_score === 2, { message: "update uploaded once signed in again" });
+    expect(calls.rejected).toEqual([]);
+  });
+
+  it("sends nothing without a session, so a session back right after an answer rejects no update", async () => {
+    await setup();
+    const { reporter, calls } = recordingReporter();
+    const state = replicate("sets", { reporter });
+    await state.awaitInitialReplication();
+    const set = aSet(matchId);
+    await db.sets.insert(set as any);
+    await waitFor(() => !!server.row("sets", set.id), { message: "set uploaded" });
+    await state.awaitInSync();
+    // An UPDATE sent with the anon key matches nothing; judged with the session that came back meanwhile, it
+    // would look like a final refusal.
+    signedIn = false;
+    server.hideFromUpdates("sets", () => {
+      if (signedIn) return false;
+      queueMicrotask(() => (signedIn = true));
+      return true;
+    });
+    const updates = () => server.log.filter((entry) => entry.table === "sets" && entry.op === "update").length;
+    const before = updates();
+    await db.sets.findOne(set.id).update({ $set: { home_score: 2 } });
+    await holdsFor(() => updates() === before && calls.rejected.length === 0, 300, "no update sent while signed out");
+    signedIn = true;
     await waitFor(() => server.row("sets", set.id)?.home_score === 2, { message: "update uploaded once signed in again" });
     expect(calls.rejected).toEqual([]);
   });

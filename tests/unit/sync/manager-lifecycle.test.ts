@@ -125,6 +125,7 @@ describe("SyncManager lifecycle", () => {
     await d.openMatch(suite.matchId());
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
+    await d.settle(suite.matchId()); // the set is on the server: its late insert would restart the grace below
     d.goOffline();
     await d.recordPoint(suite.matchId(), set.id, 2);
     // Closed in the middle of the next point: the hook marked the set's update, the update itself never landed.
@@ -142,6 +143,29 @@ describe("SyncManager lifecycle", () => {
     });
     // Nothing is left to upload: the lost write's entry must not keep the badge on "uploading".
     await d.settle(suite.matchId());
+    expect(await d.pending.count({ matchId: suite.matchId() })).toBe(0);
+    await expectServerEqualsDevice(d, suite.matchId());
+  });
+
+  it("uploads what was scored before the session was renewed, and nothing earlier", async () => {
+    const d = await suite.device();
+    await d.signIn();
+    await d.openMatch(suite.matchId());
+    await d.manager.claimMatch(suite.matchId());
+    const set = await d.startSet(suite.matchId());
+    await d.settle(suite.matchId());
+    // Reopened with an expired token: the saved profile is on screen, the server answers, no session yet.
+    await d.restart();
+    d.signedIn = false;
+    await d.signIn();
+    const writes = () => suite.server().log.filter((entry) => entry.op === "insert" || entry.op === "update").length;
+    const before = writes();
+    for (let n = 1; n <= 3; n++) await d.recordPoint(suite.matchId(), set.id, n);
+    await holdsFor(() => writes() === before, 300, "no write while signed out");
+    d.signedIn = true;
+    await d.settle(suite.matchId());
+    expect(serverPoints()).toHaveLength(3);
+    expect(suite.server().row("sets", set.id)!.home_score).toBe(3);
     expect(await d.pending.count({ matchId: suite.matchId() })).toBe(0);
     await expectServerEqualsDevice(d, suite.matchId());
   });
