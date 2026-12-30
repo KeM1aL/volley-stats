@@ -3,6 +3,7 @@ import { Match, Set, PlayerStat, Substitution, ScorePoint, MatchFormat, Event } 
 import { VolleyballDatabase } from "../rxdb/database";
 import { PointType, StatResult } from "../enums";
 import { SubstitutionDetails } from "../types/events";
+import { rotatePositions } from "../matches/set-lineup";
 
 /**
  * The document to insert when a command runs. A redo (execute after undo) re-inserts rows the undo
@@ -247,35 +248,7 @@ export class ScorePointCommand implements Command {
     if (previousState.currentSet!.server_team_id !== scoringTeamId) {
       this.set.server_team_id = scoringTeamId;
       if (myTeam && format.rotation) {
-        let current_lineup = { ...previousState.currentSet!.current_lineup };
-        const p1Player = current_lineup.p1;
-        switch(format.format) {
-          case "2x2":
-            current_lineup.p1 = current_lineup.p2;
-            current_lineup.p2 = p1Player;
-            break;
-          case "3x3":
-            current_lineup.p1 = current_lineup.p2;
-            current_lineup.p2 = current_lineup.p3;
-            current_lineup.p3 = p1Player;
-            break;
-          case "4x4":
-            current_lineup.p1 = current_lineup.p2;
-            current_lineup.p2 = current_lineup.p3;
-            current_lineup.p3 = current_lineup.p4;
-            current_lineup.p4 = p1Player;
-            break;
-          case "6x6":
-            current_lineup.p1 = current_lineup.p2;
-            current_lineup.p2 = current_lineup.p3;
-            current_lineup.p3 = current_lineup.p4;
-            current_lineup.p4 = current_lineup.p5;
-            current_lineup.p5 = current_lineup.p6;
-            current_lineup.p6 = p1Player;
-          break;
-        }
-        
-        this.set.current_lineup = current_lineup;
+        this.set.current_lineup = rotatePositions(previousState.currentSet!.current_lineup, format.format);
       }
     }
 

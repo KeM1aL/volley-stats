@@ -19,7 +19,7 @@ afterEach(async () => {
   await Promise.all(closers.splice(0).map((close) => close()));
 });
 
-async function setup(options: { set?: Partial<Set>; decisivePoint?: boolean } = {}) {
+async function setup(options: { set?: Partial<Set>; decisivePoint?: boolean; format?: string; rotation?: boolean } = {}) {
   const { db } = await createTestDb();
   closers.push(() => db.remove());
   const set = aSet(MATCH_ID, options.set) as unknown as Set;
@@ -31,7 +31,7 @@ async function setup(options: { set?: Partial<Set>; decisivePoint?: boolean } = 
     home_score: 0,
     away_score: 0,
     status: "live",
-    match_formats: { format: "6x6", sets_to_win: 3, point_by_set: 25, point_final_set: 15, decisive_point: options.decisivePoint ?? false, rotation: false },
+    match_formats: { format: options.format ?? "6x6", sets_to_win: 3, point_by_set: 25, point_final_set: 15, decisive_point: options.decisivePoint ?? false, rotation: options.rotation ?? false },
   } as unknown as Match;
   const state: MatchState = {
     match,
@@ -129,5 +129,42 @@ describe("match commands: when a set to 25 points ends", () => {
     }) as unknown as ScorePoint;
     const after = await new ScorePointCommand(state, point, true, db).execute();
     expect(after.currentSet!.status).toBe(status);
+  });
+});
+
+describe("match commands: the rotation when a team wins the serve back", () => {
+  const lineup = { p1: "a", p2: "b", p3: "c", p4: "d", p5: "e", p6: "f" };
+  const rotated = {
+    "2x2": { ...lineup, p1: "b", p2: "a" },
+    "3x3": { ...lineup, p1: "b", p2: "c", p3: "a" },
+    "4x4": { ...lineup, p1: "b", p2: "c", p3: "d", p4: "a" },
+    "6x6": { p1: "b", p2: "c", p3: "d", p4: "e", p5: "f", p6: "a" },
+  };
+
+  async function lineupAfterPoint(options: { format: string; rotation?: boolean; myTeam?: boolean; server?: string }) {
+    const { db, rx, state, set } = await setup({
+      set: { first_lineup: lineup, current_lineup: lineup, server_team_id: options.server ?? AWAY_TEAM_ID },
+      format: options.format,
+      rotation: options.rotation ?? true,
+    });
+    const point = aScorePoint(MATCH_ID, set.id, 1) as unknown as ScorePoint;
+    const after = await new ScorePointCommand(state, point, options.myTeam ?? true, db).execute();
+    const stored = await rx.sets.findOne(set.id).exec();
+    expect(stored?.current_lineup).toEqual(after.currentSet!.current_lineup);
+    expect(stored?.first_lineup).toEqual(lineup);
+    return after.currentSet!.current_lineup;
+  }
+
+  it.each(["2x2", "3x3", "4x4", "6x6"] as const)("moves each player one position in %s", async (format) => {
+    expect(await lineupAfterPoint({ format })).toEqual(rotated[format]);
+  });
+
+  it.each([
+    { reason: "in an unknown format", options: { format: "5x5" } },
+    { reason: "when the format does not rotate", options: { format: "6x6", rotation: false } },
+    { reason: "for a point of the other team", options: { format: "6x6", myTeam: false } },
+    { reason: "when the team already served", options: { format: "6x6", server: HOME_TEAM_ID } },
+  ])("does not happen $reason", async ({ options }) => {
+    expect(await lineupAfterPoint(options)).toEqual(lineup);
   });
 });
