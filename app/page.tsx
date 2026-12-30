@@ -8,6 +8,7 @@ import { useAuth } from "@/contexts/auth-context";
 import { useTranslations } from "next-intl";
 import { Suspense } from "react";
 import { BootRedirect } from "@/components/native/boot-redirect";
+import { ResumeLiveMatchButton } from "@/components/matches/resume-live-match";
 
 export default function Home() {
   const { user, isLoading } = useAuth();
@@ -34,6 +35,8 @@ export default function Home() {
               </Link>
             </Button>
           )}
+
+          {!isLoading && user && <ResumeLiveMatchButton size="lg" className="w-full sm:w-auto" />}
 
           {!isLoading && user && (!user.teamMembers || user.teamMembers.length === 0) && (
             <Button asChild size="lg" className="group w-full sm:w-auto">

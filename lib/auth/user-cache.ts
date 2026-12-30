@@ -1,5 +1,6 @@
 import { isAuthRetryableFetchError, type AuthError, type Session } from "@supabase/supabase-js";
 import type { User } from "@/lib/types";
+import { clearLastLiveMatch } from "@/lib/matches/last-live-match";
 
 // The signed-in user (profile + memberships) saved on this device so the app
 // can start offline. Written after every successful profile load, read only
@@ -35,7 +36,9 @@ export function loadCachedUser(userId?: string): User | null {
   }
 }
 
+/** Nobody is signed in on this device any more: no profile to start with, no match to offer again. */
 export function clearCachedUser(): void {
+  clearLastLiveMatch();
   try {
     localStorage.removeItem(CACHE_KEY);
   } catch {

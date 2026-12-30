@@ -48,8 +48,14 @@
       document.getElementById("body").textContent = text[1];
       document.getElementById("retry").textContent = text[3];
 
+      // The match the signed-in person left. This page can't read the local database: the app removes the record
+      // when the match is finished and when the person signs out.
       var liveMatch = null;
-      try { liveMatch = sessionStorage.getItem("volleystats:last-live-match"); } catch (e) {}
+      try {
+        var left = JSON.parse(localStorage.getItem("volleystats:last-live-match"));
+        var signedIn = JSON.parse(localStorage.getItem("volleystats:cached-user"));
+        if (left.userId === signedIn.userId && left.url.indexOf("/matches/live?") === 0) liveMatch = left.url;
+      } catch (e) {}
       // Without a saved live match the button goes back in history, and says so.
       document.getElementById("back").textContent = liveMatch ? text[2] : text[4];
 

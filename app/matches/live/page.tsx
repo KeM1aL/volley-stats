@@ -45,6 +45,7 @@ import {
 } from "@/lib/commands/match-commands";
 import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useMatchApi } from "@/hooks/use-match-api";
+import { useAuth } from "@/contexts/auth-context";
 import { MVPAnalysis } from "@/components/matches/stats/mvp-analysis";
 import { cn } from "@/lib/utils";
 import { settleWithin } from "@/lib/utils/settle-within";
@@ -58,8 +59,9 @@ import { TakenOverBanner } from "@/components/sync/taken-over-banner";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { withLatePlayer } from "@/lib/matches/late-players";
 import { homeAndAwayTeams } from "@/lib/matches/match-teams";
+import { clearLastLiveMatch, saveLastLiveMatch } from "@/lib/matches/last-live-match";
 import { useBeforeUnloadWhenUnsent, useMatchUnsentCount } from "@/hooks/use-unsent-guard";
-import { LAST_LIVE_MATCH_KEY, useLeaveGuard } from "@/components/providers/leave-guard-provider";
+import { useLeaveGuard } from "@/components/providers/leave-guard-provider";
 import { isClaimForbidden, type ClaimResult, type ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
 import {
   claimBecameHeld,
@@ -154,16 +156,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const guardActive = !isLoading && !!matchState.match && matchState.match.status !== "completed";
   useLeaveGuard({ active: guardActive, unsentCount });
   useKeepAwake(!!matchState.match && matchState.match.status !== "completed");
-  // The offline page's "Back to the live match" button reads it (public/offline.html).
-  const matchLoaded = !!matchState.match;
+  // The home page and the offline screens offer the match again while it is in progress.
+  const userId = useAuth().user?.id;
+  const matchStatus = matchState.match?.status;
   useEffect(() => {
-    if (!matchLoaded) return;
-    try {
-      sessionStorage.setItem(LAST_LIVE_MATCH_KEY, window.location.pathname + window.location.search);
-    } catch (error) {
-      console.warn("Could not save the live match URL:", error);
-    }
-  }, [matchLoaded]);
+    if (!userId || !matchStatus) return;
+    const url = window.location.pathname + window.location.search;
+    if (matchStatus === "completed") clearLastLiveMatch(url);
+    else saveLastLiveMatch(userId, url);
+  }, [userId, matchStatus]);
 
   const LOADING_STEPS = useMemo(
     () => [
@@ -429,11 +430,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     } catch (error) {
       console.error("Failed to load match data:", error);
       if (leaveOnFailure) {
+        const reason = liveLoadFailureReason(error);
+        if (reason === "archived" || reason === "matchNotFound") {
+          clearLastLiveMatch(window.location.pathname + window.location.search);
+        }
         // Never back to the list without a word: say why.
         toast({
           variant: "destructive",
           title: t("live.left.title"),
-          description: t(`live.left.reasons.${liveLoadFailureReason(error)}`),
+          description: t(`live.left.reasons.${reason}`),
         });
         router.push(routes.matches());
       }

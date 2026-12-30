@@ -16,9 +16,6 @@ import {
 /** `free`: nothing to confirm (no live match open); otherwise the user's answer. */
 export type LeaveDecision = "free" | "leave" | "stay";
 
-/** sessionStorage key of the last live match URL, read by public/offline.html. */
-export const LAST_LIVE_MATCH_KEY = "volleystats:last-live-match";
-
 interface GuardState {
   active: boolean;
   unsentCount: number;
