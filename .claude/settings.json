@@ -5,9 +5,11 @@
   },
   "env": { "BASH_DEFAULT_TIMEOUT_MS": "600000", "BASH_MAX_TIMEOUT_MS": "1200000" },
   "permissions": {
-    "deny": [
+    "ask": [
       "Bash(gh pr merge:*)",
-      "Bash(gh pr ready:*)",
+      "Bash(gh pr ready:*)"
+    ],
+    "deny": [
       "mcp__claude_ai_Linear__*",
       "mcp__plugin_linear_linear__*",
       "Edit(~/.factory/**)"
