@@ -56,6 +56,7 @@ import { ScorerClaimDialog, type ClaimPrompt } from "@/components/sync/scorer-cl
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { withLatePlayer } from "@/lib/matches/late-players";
+import { homeAndAwayTeams } from "@/lib/matches/match-teams";
 import { useBeforeUnloadWhenUnsent, useMatchUnsentCount } from "@/hooks/use-unsent-guard";
 import { LAST_LIVE_MATCH_KEY, useLeaveGuard } from "@/components/providers/leave-guard-provider";
 import { isClaimForbidden, type ClaimResult, type ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
@@ -270,22 +271,22 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       match.match_formats = format as MatchFormat;
       if (match.status !== "completed") await ensureScorerClaim();
 
-      const teamDocs = await db.teams
-        .findByIds([match.home_team_id, match.away_team_id])
-        .exec();
-
-      if (!teamDocs || teamDocs.size !== 2) {
+      const teamDocs = homeAndAwayTeams(
+        match,
+        await db.teams.findByIds([match.home_team_id, match.away_team_id]).exec()
+      );
+      if (!teamDocs) {
         throw new LiveLoadError("dataMissing");
       }
-
-      const teams = Array.from(teamDocs.values()).map((doc) => doc.toJSON());
+      const home = teamDocs.home.toJSON();
+      const away = teamDocs.away.toJSON();
       if (teamId !== match.home_team_id && teamId !== match.away_team_id) {
         throw new LiveLoadError("teamNotInMatch");
       }
-      setHomeTeam(teams[0]);
-      setAwayTeam(teams[1]);
-      setManagedTeam(teams.find((team) => team.id === teamId));
-      setOpponentTeam(teams.find((team) => team.id !== teamId));
+      setHomeTeam(home);
+      setAwayTeam(away);
+      setManagedTeam(teamId === home.id ? home : away);
+      setOpponentTeam(teamId === home.id ? away : home);
 
       setLoadingStep(2);
       const playerIds =
