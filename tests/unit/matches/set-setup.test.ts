@@ -8,7 +8,7 @@ import { renderHtml } from "../helpers/render";
 const MATCH_ID = "20000000-0000-4000-8000-000000000001";
 const SERVING_TEAM_SELECT = 'data-testid="serving-team-select"';
 
-function setSetupHtml(options: { setsToWin: number; setNumber: number }): string {
+function setSetupHtml(options: { setsToWin: number; setNumber: number; onUndo?: () => Promise<void> }): string {
   const match = {
     id: MATCH_ID,
     match_formats: { format: "6x6", sets_to_win: options.setsToWin },
@@ -27,6 +27,7 @@ function setSetupHtml(options: { setsToWin: number; setNumber: number }): string
       homeTeam: { id: HOME_TEAM_ID, name: "Home" } as Team,
       awayTeam: { id: AWAY_TEAM_ID, name: "Away" } as Team,
       onComplete: async () => {},
+      onUndo: options.onUndo,
     })
   );
 }
@@ -60,5 +61,12 @@ describe("the title of the set setup", () => {
     { setsToWin: 5, setNumber: 5, title: "Set 5 Setup" },
   ])("is $title for set $setNumber with $setsToWin set(s) to win", ({ setsToWin, setNumber, title }) => {
     expect(setSetupHtml({ setsToWin, setNumber })).toContain(`>${title}</h2>`);
+  });
+});
+
+describe("undo from the set setup", () => {
+  it("is offered only when there is something to undo", () => {
+    expect(setSetupHtml({ setsToWin: 3, setNumber: 2, onUndo: async () => {} })).toContain('data-testid="undo-btn"');
+    expect(setSetupHtml({ setsToWin: 3, setNumber: 2 })).not.toContain('data-testid="undo-btn"');
   });
 });

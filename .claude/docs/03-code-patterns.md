@@ -125,15 +125,15 @@ All in [lib/commands/match-commands.ts](lib/commands/match-commands.ts); each ta
 ```typescript
 // app/matches/live/page.tsx
 const { localDb: db } = useLocalDb()
-const { history, canUndo, canRedo } = useCommandHistory()
+const history = useCommandHistory()
 
 // Execute a command
 const command = new ScorePointCommand(matchState, point, myTeam, db)
-const newMatchState = await history.executeCommand(command)
+const newMatchState = await history.executeCommand(command, matchState)
 setMatchState(newMatchState)
 
-// Undo last action
-const state = await history.undo()
+// Undo last action (when history.canUndo(matchState))
+const state = await history.undo(matchState)
 setMatchState(state)
 ```
 
@@ -141,6 +141,7 @@ setMatchState(state)
 - Each command captures previous and next `MatchState`
 - Bidirectional operations (execute/undo); `history.redo()` re-executes
 - Stack-based history (max 50 operations), kept in memory (`useRef`) for the page session
+- The history only applies to the `MatchState` it last returned: a match loaded again (reload, scoring taken over or taken back) starts with nothing to undo
 - Commands write match data to RxDB (works offline); SyncManager replicates it to Supabase
 - Automatic rotation tracking in ScorePointCommand
 
@@ -229,7 +230,7 @@ interface AuthContextType {
 **State Flow Example (live match)**:
 ```
 User scores a point
-  → Component calls history.executeCommand(new ScorePointCommand(...))
+  → Component calls history.executeCommand(new ScorePointCommand(...), matchState)
   → Command writes score point / set / match changes to RxDB
   → Command returns the new MatchState; component calls setMatchState
   → SyncManager replication pushes the changes to Supabase (when online)

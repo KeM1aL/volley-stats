@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
+import { RotateCcw } from "lucide-react";
 import { useLocalDb } from "@/components/providers/local-database-provider";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -46,6 +47,8 @@ type SetSetupProps = {
   setNumber: number;
   onComplete: (set: Set) => Promise<void>;
   onAddLatePlayer?: () => Promise<TeamMember | null>;
+  /** Undoes the last action, usually the point that ended the previous set. Absent when there is nothing to undo. */
+  onUndo?: () => Promise<void>;
 };
 
 export function SetSetup({
@@ -58,6 +61,7 @@ export function SetSetup({
   setNumber,
   onComplete,
   onAddLatePlayer,
+  onUndo,
 }: SetSetupProps) {
   const t = useTranslations("matches");
   const tp = useTranslations("players");
@@ -179,6 +183,18 @@ export function SetSetup({
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2 md:mb-4">
           <h2 className="text-lg font-semibold">{t("sets.setupTitle", { name: setName })}</h2>
+          {onUndo && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="undo-btn"
+              onClick={() => void onUndo()}
+            >
+              <RotateCcw className="h-4 w-4 mr-2" />
+              {t("live.cancelLastAction")}
+            </Button>
+          )}
         </div>
         <div className="space-y-2">
           {asksServingTeam && (
