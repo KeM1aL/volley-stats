@@ -9,8 +9,8 @@ import {
   isNetworkFailure,
   loadCachedUser,
   saveCachedUser,
-  whyNoSession,
 } from "@/lib/auth/user-cache";
+import { sessionStatus } from "@/lib/auth/session-status";
 import { signOutOfDevice } from "@/lib/auth/sign-out";
 import { supabase } from "@/lib/supabase/client";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -106,6 +106,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         console.error("Failed to load user profile:", error);
+        // The deadline would replace this error with the saved profile, though the server did answer.
         clearTimeout(startDeadline);
         setError(
           error instanceof Error ? error : new Error("Failed to load profile")
@@ -135,12 +136,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // The first event has no session either when the token expired and the server can't be reached.
           const { data, error } = await supabase.auth.getSession();
           session = data.session;
-          const reason = whyNoSession({ session, error });
-          if (reason === "signed-out") {
+          const status = sessionStatus({ session, error });
+          if (status === "signed-out") {
             forgetUser();
             return;
           }
-          if (reason === "unreachable" && !userRef.current) {
+          if (status === "unreachable" && !userRef.current) {
             const cachedUser = loadCachedUser();
             if (cachedUser) showUser(cachedUser, "device");
             else setIsLoading(false);

@@ -1,4 +1,3 @@
-import { isAuthRetryableFetchError, type AuthError, type Session } from "@supabase/supabase-js";
 import type { User } from "@/lib/types";
 import { clearLastLiveMatch } from "@/lib/matches/last-live-match";
 
@@ -30,7 +29,9 @@ export function loadCachedUser(userId?: string): User | null {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const entry = JSON.parse(raw) as CachedUser;
-    return entry.userId === (userId ?? entry.userId) && entry.user?.id === entry.userId ? entry.user : null;
+    if (entry.user?.id !== entry.userId) return null;
+    if (userId && userId !== entry.userId) return null;
+    return entry.user;
   } catch {
     return null;
   }
@@ -51,20 +52,4 @@ export function isNetworkFailure(error: unknown): boolean {
   if (typeof navigator !== "undefined" && !navigator.onLine) return true;
   const message = error instanceof Error ? error.message : String(error);
   return /failed to fetch|networkerror|network request failed|load failed/i.test(message);
-}
-
-/**
- * What `auth.getSession()` says about this device. `unreachable`: a session is stored here but its token expired
- * and the server couldn't be asked for a new one, so the person is still signed in. auth-js reports it with the
- * same null session as `signed-out` (nothing stored, or the server refused it).
- */
-export function whyNoSession({
-  session,
-  error,
-}: {
-  session: Session | null;
-  error: AuthError | null;
-}): "session" | "unreachable" | "signed-out" {
-  if (session) return "session";
-  return isAuthRetryableFetchError(error) ? "unreachable" : "signed-out";
 }
