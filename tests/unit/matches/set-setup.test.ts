@@ -46,7 +46,7 @@ describe("which team serves a new set", () => {
     expect(asked).toEqual([1, 5]);
   });
 
-  it("is not asked at set 5 of a match in five sets to win", () => {
+  it("is asked at set 9, not at set 5, of a match in five sets to win", () => {
     expect(setSetupHtml({ setsToWin: 5, setNumber: 5 })).not.toContain(SERVING_TEAM_SELECT);
     expect(setSetupHtml({ setsToWin: 5, setNumber: 9 })).toContain(SERVING_TEAM_SELECT);
   });
