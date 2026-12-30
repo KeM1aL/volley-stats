@@ -9,11 +9,16 @@ import {
   isNetworkFailure,
   loadCachedUser,
   saveCachedUser,
+  whyNoSession,
 } from "@/lib/auth/user-cache";
+import { signOutOfDevice } from "@/lib/auth/sign-out";
 import { supabase } from "@/lib/supabase/client";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
+
+/** How long the start waits for the server before it uses the profile saved on this device (offline: not at all). */
+const START_LIMIT_MS = 3_000;
 
 type LoadingStage = "authenticating" | "profile" | "memberships" | "complete";
 
@@ -42,134 +47,138 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { toast } = useToast();
   const sessionRef = useRef<Session | null>(null);
   const userRef = useRef<User | null>(null);
-  // True while the user comes from the copy saved on this device (offline start).
+  // True while the user comes from the copy saved on this device (offline start, silent server).
   const usingCachedUserRef = useRef(false);
 
   useEffect(() => {
+    const showUser = (user: User, source: "server" | "device") => {
+      userRef.current = user;
+      usingCachedUserRef.current = source === "device";
+      if (source === "server") saveCachedUser(user);
+      setUser(user);
+      setError(null);
+      setLoadingStage("complete");
+      setIsLoading(false);
+    };
+
+    /** Signed out: nobody on screen, and nothing left on the device to open the app with. */
+    const forgetUser = () => {
+      clearCachedUser();
+      sessionRef.current = null;
+      userRef.current = null;
+      usingCachedUserRef.current = false;
+      setUser(null);
+      setSession(null);
+      setError(null);
+      setLoadingStage(null);
+      setIsLoading(false);
+    };
+
+    // A server that stays silent must not keep a signed-in person out of a match stored on this device.
+    const startDeadline = setTimeout(
+      () => {
+        if (userRef.current) return;
+        const cachedUser = loadCachedUser(sessionRef.current?.user.id);
+        if (cachedUser) showUser(cachedUser, "device");
+      },
+      navigator.onLine ? START_LIMIT_MS : 0
+    );
+
+    /** Shows the server's profile. A user already on screen stays there meanwhile, and if it can't be loaded. */
+    const loadProfile = async (session: Session) => {
+      // Signed out, or someone else signed in, while the profile was loading: it is not shown nor saved.
+      const isCurrent = () => sessionRef.current?.user.id === session.user.id;
+      try {
+        const user = await getUser(session, (stage) => {
+          if (!userRef.current) setLoadingStage(stage);
+        });
+        if (user && isCurrent()) showUser(user, "server");
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (userRef.current) {
+          console.warn("Could not refresh the profile, keeping the one on screen:", error);
+          return;
+        }
+        const cachedUser = isNetworkFailure(error) ? loadCachedUser(session.user.id) : null;
+        if (cachedUser) {
+          console.warn("Offline: using the profile saved on this device");
+          showUser(cachedUser, "device");
+          return;
+        }
+        console.error("Failed to load user profile:", error);
+        clearTimeout(startDeadline);
+        setError(
+          error instanceof Error ? error : new Error("Failed to load profile")
+        );
+        setLoadingStage(null);
+        setIsLoading(false);
+      }
+    };
+
     // Listen for auth changes
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
+    } = supabase.auth.onAuthStateChange((event, eventSession) => {
       setTimeout(async () => {
-        console.debug("onAuthStateChange event:", event, "session:", session);
-
-        // Handle specific auth events
-        switch (event) {
-          case "SIGNED_IN":
-            console.debug("User signed in", [
-              userRef.current,
-              sessionRef.current,
-              session,
-            ]);
-            break;
-
-          case "SIGNED_OUT":
-            console.log("User signed out");
-            clearCachedUser();
-            toast({
-              title: "Signed out",
-              description: "You have been successfully signed out.",
-            });
-            setUser(null);
-            setSession(null);
-            setError(null);
-            setLoadingStage(null);
-            setIsLoading(false);
-            return; // Early return, no need to load user
-
-          case "TOKEN_REFRESHED":
-            console.log("Auth token refreshed successfully");
-            break;
-
-          case "USER_UPDATED":
-            console.log("User data updated");
-            break;
-
-          default:
-            console.debug("Auth event:", event);
-        }
-        if (session && session?.access_token === sessionRef.current?.access_token) {
-          // Avoid refresh on tab refocus
+        console.debug("onAuthStateChange event:", event);
+        if (event === "SIGNED_OUT") {
+          toast({
+            title: "Signed out",
+            description: "You have been successfully signed out.",
+          });
+          forgetUser();
           return;
         }
+
+        let session = eventSession;
+        if (!session) {
+          // The first event has no session either when the token expired and the server can't be reached.
+          const { data, error } = await supabase.auth.getSession();
+          session = data.session;
+          const reason = whyNoSession({ session, error });
+          if (reason === "signed-out") {
+            forgetUser();
+            return;
+          }
+          if (reason === "unreachable" && !userRef.current) {
+            const cachedUser = loadCachedUser();
+            if (cachedUser) showUser(cachedUser, "device");
+            else setIsLoading(false);
+          }
+        }
+        // No session yet: auth-js keeps trying to renew it, and TOKEN_REFRESHED brings it.
+        // Same token: a tab refocus.
+        if (!session || session.access_token === sessionRef.current?.access_token) return;
         sessionRef.current = session;
         setSession(session);
         setError(null);
 
-        if (session) {
-          if(session.user?.id === userRef.current?.id) {
-            // Avoid refresh if new access token for same user
-            return;
-          }
-          try {
-            setLoadingStage("profile");
-            const user = await getUser(session, (stage) => {
-              setLoadingStage(stage);
-            });
-            userRef.current = user;
-            usingCachedUserRef.current = false;
-            if (user) saveCachedUser(user);
-            setUser(user);
-            setError(null);
-            setLoadingStage("complete");
-          } catch (error) {
-            // Offline: start with the profile saved on this device, if it is this user's.
-            const cachedUser = isNetworkFailure(error) ? loadCachedUser(session.user.id) : null;
-            if (cachedUser) {
-              console.warn("Offline: using the profile saved on this device");
-              userRef.current = cachedUser;
-              usingCachedUserRef.current = true;
-              setUser(cachedUser);
-              setError(null);
-              setLoadingStage("complete");
-              setIsLoading(false);
-              return;
-            }
-            console.error("Failed to load user profile:", error);
-            setUser(null);
-            setError(
-              error instanceof Error
-                ? error
-                : new Error("Failed to load profile")
-            );
-            setLoadingStage(null);
-          } finally {
-          }
-        } else {
-          // No session on this device (signed out or expired): drop the saved profile.
-          clearCachedUser();
-          setUser(null);
-          setError(null);
-          setLoadingStage(null);
-          setIsLoading(false);
+        if (userRef.current?.id === session.user.id) {
+          // New token for the person on screen: only a profile saved on this device needs the server's version.
+          if (usingCachedUserRef.current) await loadProfile(session);
+          return;
         }
-
-        setIsLoading(false);
+        if (userRef.current) {
+          userRef.current = null;
+          setUser(null);
+          setIsLoading(true);
+        }
+        setLoadingStage("profile");
+        await loadProfile(session);
       }, 0);
     });
 
-    return () => {
-      subscription.unsubscribe();
+    // Back online after an offline start: replace the saved profile with fresh data.
+    const refreshSavedProfile = () => {
+      if (usingCachedUserRef.current && sessionRef.current) void loadProfile(sessionRef.current);
     };
-  }, []);
+    window.addEventListener("online", refreshSavedProfile);
 
-  // Back online after an offline start: replace the saved profile with fresh data.
-  useEffect(() => {
-    const refreshFromNetwork = async () => {
-      if (!usingCachedUserRef.current || !sessionRef.current) return;
-      try {
-        const freshUser = await getUser(sessionRef.current);
-        if (!freshUser) return;
-        usingCachedUserRef.current = false;
-        userRef.current = freshUser;
-        saveCachedUser(freshUser);
-        setUser(freshUser);
-      } catch (error) {
-        console.warn("Could not refresh the profile after reconnecting:", error);
-      }
+    return () => {
+      clearTimeout(startDeadline);
+      subscription.unsubscribe();
+      window.removeEventListener("online", refreshSavedProfile);
     };
-    window.addEventListener("online", refreshFromNetwork);
-    return () => window.removeEventListener("online", refreshFromNetwork);
   }, []);
 
   // Session health monitoring - check for expiry and warn user
@@ -237,8 +246,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [session, toast]);
 
   const signOut = async () => {
+    // A profile still loading must not be saved again after this.
+    sessionRef.current = null;
     clearCachedUser();
-    await supabase.auth.signOut();
+    await signOutOfDevice(supabase.auth);
 
     window.location.href = "/";
   };

@@ -1,8 +1,10 @@
+import { isAuthRetryableFetchError, type AuthError, type Session } from "@supabase/supabase-js";
 import type { User } from "@/lib/types";
 
 // The signed-in user (profile + memberships) saved on this device so the app
 // can start offline. Written after every successful profile load, read only
-// when the network is unavailable, removed when the device has no session.
+// when the server can't be reached or stays silent, removed on sign-out and
+// when the server refuses the session.
 const CACHE_KEY = "volleystats:cached-user";
 
 type CachedUser = {
@@ -21,13 +23,13 @@ export function saveCachedUser(user: User): void {
   }
 }
 
-/** The saved user, only if it belongs to `userId` (the current session's user). */
-export function loadCachedUser(userId: string): User | null {
+/** The saved user; with `userId` (the current session's user), only if it belongs to them. */
+export function loadCachedUser(userId?: string): User | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const entry = JSON.parse(raw) as CachedUser;
-    return entry.userId === userId && entry.user?.id === userId ? entry.user : null;
+    return entry.userId === (userId ?? entry.userId) && entry.user?.id === entry.userId ? entry.user : null;
   } catch {
     return null;
   }
@@ -46,4 +48,20 @@ export function isNetworkFailure(error: unknown): boolean {
   if (typeof navigator !== "undefined" && !navigator.onLine) return true;
   const message = error instanceof Error ? error.message : String(error);
   return /failed to fetch|networkerror|network request failed|load failed/i.test(message);
+}
+
+/**
+ * What `auth.getSession()` says about this device. `unreachable`: a session is stored here but its token expired
+ * and the server couldn't be asked for a new one, so the person is still signed in. auth-js reports it with the
+ * same null session as `signed-out` (nothing stored, or the server refused it).
+ */
+export function whyNoSession({
+  session,
+  error,
+}: {
+  session: Session | null;
+  error: AuthError | null;
+}): "session" | "unreachable" | "signed-out" {
+  if (session) return "session";
+  return isAuthRetryableFetchError(error) ? "unreachable" : "signed-out";
 }

@@ -3,56 +3,6 @@ import { supabase } from '../supabase/client';
 import { Session } from '@supabase/supabase-js';
 import type { TablesUpdate } from '../supabase/database.types';
 
-// Helper: Promise with timeout
-const withTimeout = <T>(promise: Promise<T>, timeoutMs: number, errorMsg: string): Promise<T> => {
-  // return Promise.race([
-  //   promise,
-  //   new Promise<T>((_, reject) =>
-  //     setTimeout(() => {
-  //       console.debug('timeout ' + errorMsg)
-  //       reject(new Error(errorMsg))
-  //     }, timeoutMs)
-  //   ),
-  // ]);
-  return promise;
-};
-
-// Helper: Retry with exponential backoff
-const withRetry = async <T>(
-  fn: () => Promise<T>,
-  maxRetries: number = 2,
-  baseDelayMs: number = 1000
-): Promise<T> => {
-  let lastError: Error | null = null;
-
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await fn();
-    } catch (error) {
-      // Error identifier maps to translation key: errors.api.unknown
-      lastError = error instanceof Error ? error : new Error('unknown');
-
-      // Don't retry on validation errors (user profile not found, etc.)
-      if (!lastError.message.includes('timed out')) {
-        throw lastError;
-      }
-
-      // If this was the last attempt, throw the error
-      if (attempt === maxRetries) {
-        throw lastError;
-      }
-
-      // Wait before retrying (exponential backoff)
-      const delayMs = baseDelayMs * Math.pow(2, attempt);
-      console.debug(`Retry attempt ${attempt + 1}/${maxRetries} after ${delayMs}ms...`);
-      await new Promise(resolve => setTimeout(resolve, delayMs));
-    }
-  }
-
-  // Error identifier maps to translation key: errors.api.retryFailed
-  throw lastError || new Error('retryFailed');
-};
-
 type LoadingStage = 'profile' | 'memberships';
 
 export const getUser = async (
@@ -72,54 +22,43 @@ export const getUser = async (
   }
   console.debug('Session found', session);
 
-  // Wrap in retry logic for timeout errors
-  return await withRetry(async () => {
-    try {
-      if (!session || !session.user) {
-        // Error identifier maps to translation key: errors.api.noUserInSession
-        throw new Error('noUserInSession');
-      }
-      // Load profile first
-      onStageChange?.('profile');
-      const profile = await withTimeout(
-        getProfile(session!.user.id),
-        30000,
-        'Loading profile timed out after 30 seconds. Please check your connection and try again.'
-      );
-      console.debug('User Profile', profile);
-
-      // Load memberships
-      onStageChange?.('memberships');
-      const [teamMembers, clubMembers] = await withTimeout(
-        Promise.all([
-          getTeamMembers(session.user.id),
-          getClubMembers(session.user.id),
-        ]),
-        30000,
-        'Loading team memberships timed out after 30 seconds. Please check your connection and try again.'
-      );
-      console.debug('User Memberships', [teamMembers, clubMembers]);
-
-      const user = {
-        id: session.user.id,
-        email: session.user.email,
-        profile,
-        teamMembers: [...teamMembers, ...clubMembers.teams],
-        clubMembers: clubMembers.clubs,
-      };
-
-      console.debug('Full User', user);
-      return user;
-    } catch (error) {
-      console.error('getUser failed:', error);
-      // Re-throw with context
-      throw new Error(
-        error instanceof Error
-          ? error.message
-          : 'Failed to load user'
-      );
+  try {
+    if (!session.user) {
+      // Error identifier maps to translation key: errors.api.noUserInSession
+      throw new Error('noUserInSession');
     }
-  });
+    // Load profile first
+    onStageChange?.('profile');
+    const profile = await getProfile(session.user.id);
+    console.debug('User Profile', profile);
+
+    // Load memberships
+    onStageChange?.('memberships');
+    const [teamMembers, clubMembers] = await Promise.all([
+      getTeamMembers(session.user.id),
+      getClubMembers(session.user.id),
+    ]);
+    console.debug('User Memberships', [teamMembers, clubMembers]);
+
+    const user = {
+      id: session.user.id,
+      email: session.user.email,
+      profile,
+      teamMembers: [...teamMembers, ...clubMembers.teams],
+      clubMembers: clubMembers.clubs,
+    };
+
+    console.debug('Full User', user);
+    return user;
+  } catch (error) {
+    console.error('getUser failed:', error);
+    // Re-throw with context
+    throw new Error(
+      error instanceof Error
+        ? error.message
+        : 'Failed to load user'
+    );
+  }
 };
 
 export const getProfile = async (userId: string): Promise<Profile> => {
