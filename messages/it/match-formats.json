@@ -13,8 +13,8 @@
     "pointsFinalSet": "Punti nel Set Finale",
     "enableRotation": "Abilita Rotazione",
     "enableRotationDesc": "I giocatori ruotano posizione dopo aver vinto il servizio",
-    "decisivePoint": "Punto Decisivo",
-    "decisivePointDesc": "Vinci per 2 punti o gioca fino al punto decisivo",
+    "decisivePoint": "Chiudere il set senza due punti di scarto",
+    "decisivePointDesc": "Selezionata: il set finisce appena una squadra raggiunge i punti del set, ad esempio 25-24. Non selezionata: servono anche due punti di scarto.",
     "createMatchFormat": "Crea Formato di Partita",
     "saving": "Salvataggio...",
     "creating": "Creazione..."

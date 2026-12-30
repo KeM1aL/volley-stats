@@ -13,8 +13,8 @@
     "pointsFinalSet": "Puntos en Set Final",
     "enableRotation": "Activar Rotación",
     "enableRotationDesc": "Los jugadores rotan posiciones después de ganar el saque",
-    "decisivePoint": "Punto Decisivo",
-    "decisivePointDesc": "Ganar por 2 puntos o jugar hasta punto decisivo",
+    "decisivePoint": "Terminar el set sin dos puntos de diferencia",
+    "decisivePointDesc": "Marcada: el set termina en cuanto un equipo alcanza los puntos del set, por ejemplo 25-24. Sin marcar: además hacen falta dos puntos de diferencia.",
     "createMatchFormat": "Crear Formato de Partida",
     "saving": "Guardando...",
     "creating": "Creando..."

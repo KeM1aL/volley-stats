@@ -14,41 +14,41 @@ import { sleep } from "../helpers/wait";
 
 const MATCH_ID = "20000000-0000-4000-8000-000000000001";
 
+const closers: Array<() => Promise<unknown>> = [];
+afterEach(async () => {
+  await Promise.all(closers.splice(0).map((close) => close()));
+});
+
+async function setup(options: { set?: Partial<Set>; decisivePoint?: boolean } = {}) {
+  const { db } = await createTestDb();
+  closers.push(() => db.remove());
+  const set = aSet(MATCH_ID, options.set) as unknown as Set;
+  await db.sets.insert(set as any);
+  const match = {
+    id: MATCH_ID,
+    home_team_id: HOME_TEAM_ID,
+    away_team_id: AWAY_TEAM_ID,
+    home_score: 0,
+    away_score: 0,
+    status: "live",
+    match_formats: { format: "6x6", sets_to_win: 3, point_by_set: 25, point_final_set: 15, decisive_point: options.decisivePoint ?? false, rotation: false },
+  } as unknown as Match;
+  const state: MatchState = {
+    match,
+    currentSet: set,
+    setPoints: [],
+    points: [],
+    sets: [set],
+    setStats: [],
+    stats: [],
+    setEvents: [],
+    events: [],
+    score: { home: set.home_score, away: set.away_score },
+  };
+  return { db: db as unknown as VolleyballDatabase, rx: db, state, set };
+}
+
 describe("match commands: redo keeps the edit time moving forward", () => {
-  const closers: Array<() => Promise<unknown>> = [];
-  afterEach(async () => {
-    await Promise.all(closers.splice(0).map((close) => close()));
-  });
-
-  async function setup() {
-    const { db } = await createTestDb();
-    closers.push(() => db.remove());
-    const set = aSet(MATCH_ID) as unknown as Set;
-    await db.sets.insert(set as any);
-    const match = {
-      id: MATCH_ID,
-      home_team_id: HOME_TEAM_ID,
-      away_team_id: AWAY_TEAM_ID,
-      home_score: 0,
-      away_score: 0,
-      status: "live",
-      match_formats: { format: "6x6", sets_to_win: 3, point_by_set: 25, point_final_set: 15, decisive_point: false, rotation: false },
-    } as unknown as Match;
-    const state: MatchState = {
-      match,
-      currentSet: set,
-      setPoints: [],
-      points: [],
-      sets: [set],
-      setStats: [],
-      stats: [],
-      setEvents: [],
-      events: [],
-      score: { home: 0, away: 0 },
-    };
-    return { db: db as unknown as VolleyballDatabase, rx: db, state, set };
-  }
-
   /** The row's updated_at after execute, undo, execute: the second execute must be later than the undo. */
   async function expectRedoLater(
     read: () => Promise<string | undefined>,
@@ -113,5 +113,21 @@ describe("match commands: redo keeps the edit time moving forward", () => {
     const point = aScorePoint(MATCH_ID, state.currentSet!.id, 1, { updated_at: "2020-01-01T00:00:00.000Z" }) as unknown as ScorePoint;
     await new ScorePointCommand(state, point, true, db).execute();
     expect((await rx.score_points.findOne(point.id).exec())?.updated_at).toBe("2020-01-01T00:00:00.000Z");
+  });
+});
+
+describe("match commands: when a set to 25 points ends", () => {
+  it.each([
+    { decisivePoint: false, home: 25, away: 24, status: "live" },
+    { decisivePoint: false, home: 26, away: 24, status: "completed" },
+    { decisivePoint: true, home: 25, away: 24, status: "completed" },
+  ])("is $status at $home-$away with decisive_point $decisivePoint", async ({ decisivePoint, home, away, status }) => {
+    const { db, state, set } = await setup({ set: { home_score: home - 1, away_score: away }, decisivePoint });
+    const point = aScorePoint(MATCH_ID, set.id, home + away, {
+      home_score: home,
+      away_score: away,
+    }) as unknown as ScorePoint;
+    const after = await new ScorePointCommand(state, point, true, db).execute();
+    expect(after.currentSet!.status).toBe(status);
   });
 });
