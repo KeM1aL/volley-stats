@@ -44,6 +44,7 @@ import {
   SubstitutionCommand,
 } from "@/lib/commands/match-commands";
 import { useOnlineStatus } from "@/hooks/use-online-status";
+import { useSetLineup } from "@/hooks/use-set-lineup";
 import { useMatchApi } from "@/hooks/use-match-api";
 import { useAuth } from "@/contexts/auth-context";
 import { MVPAnalysis } from "@/components/matches/stats/mvp-analysis";
@@ -133,6 +134,12 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const [isLoading, setIsLoading] = useState(true);
   const [loadingStep, setLoadingStep] = useState(0);
   const history = useCommandHistory();
+  // On the set setup screen, the current set is the one that just ended.
+  const { lineup: nextLineup, changeLineup: changeNextLineup } = useSetLineup(
+    matchState.currentSet,
+    teamPlayerById,
+    matchState.match?.match_formats?.format
+  );
 
   // Scoring device (spec section 7): a prompt blocks scoring until answered; a lost claim makes the page read-only.
   const [claimPrompt, setClaimPrompt] = useState<ClaimPrompt | null>(null);
@@ -1003,6 +1010,8 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
             setNumber={matchState.currentSet ? matchState.currentSet.set_number + 1 : 1}
             players={teamPlayers}
             playerById={teamPlayerById}
+            lineup={nextLineup}
+            onLineupChange={changeNextLineup}
             onComplete={onSetSetupComplete}
             onAddLatePlayer={onAddLatePlayer}
             onUndo={undoAvailable ? handleUndo : undefined}

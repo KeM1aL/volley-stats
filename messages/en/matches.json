@@ -394,6 +394,7 @@
     "noActiveSet": "No active set",
     "rotate": "Rotate",
     "rotateCourt": "Rotate Court",
+    "rotatePlayers": "Rotate Players",
     "courtPosition": "Court Position",
     "net": "Net",
     "netPositions": {

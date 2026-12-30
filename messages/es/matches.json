@@ -394,6 +394,7 @@
     "noActiveSet": "Sin set activo",
     "rotate": "Girar",
     "rotateCourt": "Girar Cancha",
+    "rotatePlayers": "Rotar Jugadores",
     "courtPosition": "Posición en la Cancha",
     "net": "Red",
     "netPositions": {

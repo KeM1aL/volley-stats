@@ -1,9 +1,24 @@
 import { createElement } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { ButtonProps } from "@/components/ui/button";
 import { SetSetup } from "@/components/sets/set-setup";
-import type { Match, Set, Team } from "@/lib/types";
+import { PlayerRole } from "@/lib/enums";
+import { emptyLineup, existingPositions, lineupFromSet, type SetLineup } from "@/lib/matches/set-lineup";
+import type { Match, Set, Team, TeamMember } from "@/lib/types";
 import { aSet, AWAY_TEAM_ID, HOME_TEAM_ID } from "../helpers/fixtures";
 import { renderHtml } from "../helpers/render";
+
+/** The click handler of each button of the last rendered screen, by test id: the tests have no DOM to click in. */
+const clicks = vi.hoisted(() => new Map<string, () => unknown>());
+vi.mock("@/components/ui/button", async (importOriginal) => {
+  const { Button } = await importOriginal<typeof import("@/components/ui/button")>();
+  return {
+    Button: (props: ButtonProps & { "data-testid"?: string }) => {
+      if (props["data-testid"]) clicks.set(props["data-testid"], props.onClick as () => unknown);
+      return createElement(Button, props);
+    },
+  };
+});
 
 const MATCH_ID = "20000000-0000-4000-8000-000000000001";
 const SERVING_TEAM_SELECT = 'data-testid="serving-team-select"';
@@ -22,6 +37,8 @@ function setSetupHtml(options: { setsToWin: number; setNumber: number; onUndo?: 
       match,
       sets,
       setNumber: options.setNumber,
+      lineup: emptyLineup,
+      onLineupChange: () => {},
       players: [],
       playerById: new Map(),
       homeTeam: { id: HOME_TEAM_ID, name: "Home" } as Team,
@@ -68,5 +85,92 @@ describe("undo from the set setup", () => {
   it("is offered only when there is something to undo", () => {
     expect(setSetupHtml({ setsToWin: 3, setNumber: 2, onUndo: async () => {} })).toContain('data-testid="undo-btn"');
     expect(setSetupHtml({ setsToWin: 3, setNumber: 2 })).not.toContain('data-testid="undo-btn"');
+  });
+});
+
+describe("the lineup of the set setup", () => {
+  const PLAYER_IDS = ["a", "b", "c", "d", "e", "f"];
+  const players = [...PLAYER_IDS, "lib"].map(
+    (id, index) => ({ id, name: `Name ${id}`, number: index + 1 }) as TeamMember
+  );
+  const playerById = new Map(players.map((player) => [player.id, player]));
+  const FORMATS = [
+    { format: "2x2", shown: ["#1", "#2"], rotated: ["#2", "#1"] },
+    { format: "3x3", shown: ["#1", "#2", "#3"], rotated: ["#2", "#3", "#1"] },
+    { format: "4x4", shown: ["#1", "#2", "#3", "#4"], rotated: ["#2", "#3", "#4", "#1"] },
+    { format: "6x6", shown: ["#1", "#2", "#3", "#4", "#5", "#6"], rotated: ["#2", "#3", "#4", "#5", "#6", "#1"] },
+  ];
+
+  /** The second set of a match, after a first one the players started in order. */
+  function secondSetSetup(format: string, rotation = true) {
+    const existing = existingPositions(format);
+    const starters = Object.fromEntries(existing.map((position, index) => [position, PLAYER_IDS[index]]));
+    const roles = Object.fromEntries(existing.map((_, index) => [PLAYER_IDS[index], PlayerRole.OUTSIDE_HITTER]));
+    if (format === "6x6") Object.assign(roles, { a: PlayerRole.SETTER, lib: PlayerRole.LIBERO });
+    const firstSet = aSet(MATCH_ID, { status: "completed", first_lineup: starters, player_roles: roles }) as unknown as Set;
+    let lineup: SetLineup = lineupFromSet(firstSet, playerById, existing);
+    const started: Set[] = [];
+    const html = () =>
+      renderHtml(
+        createElement(SetSetup, {
+          match: { id: MATCH_ID, match_formats: { format, rotation, sets_to_win: 3 } } as Match,
+          sets: [firstSet],
+          setNumber: 2,
+          lineup,
+          onLineupChange: (change) => {
+            lineup = change(lineup);
+          },
+          players,
+          playerById,
+          homeTeam: { id: HOME_TEAM_ID, name: "Home" } as Team,
+          awayTeam: { id: AWAY_TEAM_ID, name: "Away" } as Team,
+          onComplete: async (set) => void started.push(set),
+        })
+      );
+    return {
+      /** What the court shows, position after position. */
+      court: () => [...html().matchAll(/data-testid="court-position-p\d".*?<span[^>]*>(.*?)<\/span>/g)].map((m) => m[1]),
+      click: async (testId: string) => {
+        html();
+        await clicks.get(testId)!();
+      },
+      started,
+      roles,
+    };
+  }
+
+  it.each(FORMATS)("turns by one position with the button in $format, even when the format does not rotate", async ({ format, shown, rotated }) => {
+    for (const rotation of [true, false]) {
+      const setup = secondSetSetup(format, rotation);
+      expect(setup.court()).toEqual(shown);
+      await setup.click("rotate-players-btn");
+      expect(setup.court()).toEqual(rotated);
+    }
+  });
+
+  it("starts the set as displayed, with nothing typed", async () => {
+    const setup = secondSetSetup("6x6");
+    await setup.click("start-set-btn");
+    const starters = { p1: "a", p2: "b", p3: "c", p4: "d", p5: "e", p6: "f" };
+    expect(setup.started).toHaveLength(1);
+    expect(setup.started[0]).toMatchObject({ set_number: 2, first_lineup: starters, current_lineup: starters });
+    expect(setup.started[0].player_roles).toEqual(setup.roles);
+  });
+
+  it("starts the set as displayed after two rotations", async () => {
+    const setup = secondSetSetup("6x6");
+    await setup.click("rotate-players-btn");
+    await setup.click("rotate-players-btn");
+    await setup.click("start-set-btn");
+    const rotatedTwice = { p1: "c", p2: "d", p3: "e", p4: "f", p5: "a", p6: "b" };
+    expect(setup.started[0]).toMatchObject({ first_lineup: rotatedTwice, current_lineup: rotatedTwice });
+    expect(setup.started[0].player_roles).toEqual(setup.roles);
+  });
+
+  it("offers the rotation at the first set too, away from the button that turns the court drawing", () => {
+    const html = setSetupHtml({ setsToWin: 3, setNumber: 1 });
+    expect(html).toContain('data-testid="rotate-players-btn"');
+    expect(html).toContain("Rotate Players");
+    expect(html).toContain("Rotate Court");
   });
 });
