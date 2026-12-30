@@ -1,8 +1,10 @@
 import type { User } from "@/lib/types";
+import { clearLastLiveMatch } from "@/lib/matches/last-live-match";
 
 // The signed-in user (profile + memberships) saved on this device so the app
 // can start offline. Written after every successful profile load, read only
-// when the network is unavailable, removed when the device has no session.
+// when the server can't be reached or stays silent, removed on sign-out and
+// when the server refuses the session.
 const CACHE_KEY = "volleystats:cached-user";
 
 type CachedUser = {
@@ -21,19 +23,23 @@ export function saveCachedUser(user: User): void {
   }
 }
 
-/** The saved user, only if it belongs to `userId` (the current session's user). */
-export function loadCachedUser(userId: string): User | null {
+/** The saved user; with `userId` (the current session's user), only if it belongs to them. */
+export function loadCachedUser(userId?: string): User | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const entry = JSON.parse(raw) as CachedUser;
-    return entry.userId === userId && entry.user?.id === userId ? entry.user : null;
+    if (entry.user?.id !== entry.userId) return null;
+    if (userId && userId !== entry.userId) return null;
+    return entry.user;
   } catch {
     return null;
   }
 }
 
+/** Nobody is signed in on this device any more: no profile to start with, no match to offer again. */
 export function clearCachedUser(): void {
+  clearLastLiveMatch();
   try {
     localStorage.removeItem(CACHE_KEY);
   } catch {

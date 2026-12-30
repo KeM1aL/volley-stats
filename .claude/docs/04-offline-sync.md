@@ -120,7 +120,7 @@ Replications are never paused: RxDB's retry waits for the `online` event. Reconn
 ✅ **Live match tracking** (scoring, stats, set setup)
 ✅ Player substitutions and other match events
 ✅ Undo/redo operations
-✅ Cold start / reload of the live match page while offline: the service worker serves the page, `AuthProvider` uses the profile saved on the device ([lib/auth/user-cache.ts](../../lib/auth/user-cache.ts)), and the live page skips the blocking `syncMatch` wait (replication resumes when the connection returns)
+✅ Cold start / reload of the live match page while offline: the service worker serves the page (web only: its copy is kept for 24 h after it was last fetched from the server), `AuthProvider` uses the profile saved on the device ([lib/auth/user-cache.ts](../../lib/auth/user-cache.ts)), also when the session expired and can't be renewed, and the live page skips the blocking `syncMatch` wait (replication resumes when the connection returns and the session is renewed)
 
 **Requires Online**:
 ❌ Opening a match for the first time on a device
@@ -133,14 +133,14 @@ Replications are never paused: RxDB's retry waits for the `online` event. Reconn
 ❌ FFVB match imports (admin only, web build only)
 
 **Service worker** ([app/sw.ts](../../app/sw.ts), Serwist):
-- Precaches the build's JS/CSS and runtime-caches pages, images and fonts (`defaultCache`); Supabase API calls are NetworkOnly, so non-live screens always read live data and no user data sits in Cache Storage.
+- Precaches the build's JS/CSS and runtime-caches pages, images and fonts (`defaultCache`, except that `/` and `/matches/live` open from their saved copy when the web server stays silent for 5 s); Supabase API calls are NetworkOnly, so non-live screens always read live data and no user data sits in Cache Storage.
 - `SerwistProvider` keeps `cacheOnNavigation` on: each client-side navigation asks the worker to fetch and cache that page, which is what lets the live page load again offline (together with the saved profile, see below). It costs one extra page request per navigation.
 - `reloadOnOnline` is off so reconnecting does not reload a live match.
-- A page that can't load (offline or a weak signal) gets `public/offline.html` (Serwist `fallbacks`, document requests only; precached through the default `public/**/*` glob). It is static (inline CSS and texts in five languages, picked from the language saved on the device (`localStorage` key `volleystats:locale`) or the browser language) and its **Back to the live match** button opens the URL the live page saves in `sessionStorage` (`volleystats:last-live-match`), or goes back in history when there is none.
+- A page that can't load (offline or a weak signal) gets `public/offline.html` (Serwist `fallbacks`, document requests only; precached through the default `public/**/*` glob). It is static (inline CSS and texts in five languages, picked from the language saved on the device (`localStorage` key `volleystats:locale`) or the browser language) and its **Back to the live match** button opens the match the live page saves in `localStorage` (`volleystats:last-live-match`, see [lib/matches/last-live-match.ts](../../lib/matches/last-live-match.ts)) when it was left by the person whose profile is saved on the device, or goes back in history when there is none.
 - `skipWaiting` + `clientsClaim`: a new deploy takes over open tabs immediately. A tab still running the previous build that then goes offline and needs a chunk it never loaded can fail to load it; reload once online.
 - After an RxDB major upgrade (`DB_GENERATION` bump), the new build deletes the old local databases. A tab still running the old build loses its database connection mid-session; reload it.
 
-**Saved profile** ([lib/auth/user-cache.ts](../../lib/auth/user-cache.ts)): after each successful profile load, `AuthProvider` stores the user (profile + team/club memberships) in `localStorage` (`volleystats:cached-user`). It is only used when loading fails because the network is unavailable, and only for the same user id as the current session; when the connection returns the profile is reloaded in the background. It is removed on sign-out and whenever the app starts without a session.
+**Saved profile** ([lib/auth/user-cache.ts](../../lib/auth/user-cache.ts)): after each successful profile load, `AuthProvider` stores the user (profile + team/club memberships) in `localStorage` (`volleystats:cached-user`). It is used when the server can't be reached or stays silent at the start, including when the stored session expired and can't be renewed (`sessionStatus`); with a session, only for its user id. Once the session is renewed or the connection returns, the profile is reloaded in the background. It is removed, with the last live match, on sign-out (`signOutOfDevice` also drops the stored session when the server can't be told), when the server refuses the session, and whenever the app starts with no session stored.
 
 **User Experience**:
 - The sync badge (header and live page) shows "All saved", "Saving N changes...", "N changes saved on this device", "N changes couldn't be saved" (with **Retry**), or "changes from another account".

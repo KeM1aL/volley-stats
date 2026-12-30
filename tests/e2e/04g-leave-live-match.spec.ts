@@ -86,7 +86,7 @@ test('asks before leaving a live match @web', async ({ page }) => {
   await pointButton.waitFor({ state: 'visible', timeout: 30_000 });
 
   // Without a saved live match the offline page goes back in history (never to /matches)
-  await page.evaluate(() => sessionStorage.removeItem('volleystats:last-live-match'));
+  await page.evaluate(() => localStorage.removeItem('volleystats:last-live-match'));
   await page.goto('/championships');
   await expect(page.getByTestId('offline-page')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('button', { name: 'Go back' })).toBeVisible();

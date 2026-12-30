@@ -45,22 +45,33 @@ import {
 } from "@/lib/commands/match-commands";
 import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useMatchApi } from "@/hooks/use-match-api";
+import { useAuth } from "@/contexts/auth-context";
 import { MVPAnalysis } from "@/components/matches/stats/mvp-analysis";
 import { cn } from "@/lib/utils";
+import { settleWithin } from "@/lib/utils/settle-within";
 import { BarChart3, RotateCcw, WifiOff } from "lucide-react";
 import { MatchScoreDetails } from "@/components/matches/match-score-details";
 import { useLandscape } from "@/hooks/use-landscape";
 import { set } from "lodash";
 import { SyncBadge } from "@/components/sync/sync-badge";
-import { ScorerClaimDialog, type ClaimPrompt } from "@/components/sync/scorer-claim-dialog";
+import { ScorerClaimDialog } from "@/components/sync/scorer-claim-dialog";
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { withLatePlayer } from "@/lib/matches/late-players";
 import { homeAndAwayTeams } from "@/lib/matches/match-teams";
+import { clearLastLiveMatch, saveLastLiveMatch } from "@/lib/matches/last-live-match";
 import { useBeforeUnloadWhenUnsent, useMatchUnsentCount } from "@/hooks/use-unsent-guard";
-import { LAST_LIVE_MATCH_KEY, useLeaveGuard } from "@/components/providers/leave-guard-provider";
+import { useLeaveGuard } from "@/components/providers/leave-guard-provider";
 import { isClaimForbidden, type ClaimResult, type ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
-import { claimBecameHeld, claimFollowUp, offlineConfirmFollowUp } from "@/lib/rxdb/sync/claim-flow";
+import {
+  claimBecameHeld,
+  claimFollowUp,
+  offlineConfirmFollowUp,
+  promptAfterLateClaim,
+  type ClaimAnswer,
+  type ClaimPrompt,
+} from "@/lib/rxdb/sync/claim-flow";
+import type { SyncManager } from "@/lib/rxdb/sync/manager";
 import type { ClaimState } from "@/lib/rxdb/sync/tracked-matches";
 import { useRouteId } from "@/hooks/use-route-id";
 import { routes } from "@/lib/routes";
@@ -71,6 +82,9 @@ import { useKeepAwake } from "@/hooks/use-keep-awake";
 import { hapticFor } from "@/lib/matches/haptics";
 import { platform } from "@/lib/platform";
 import { useNativeApp } from "@/components/navigation/use-native-app";
+
+/** How long opening a match waits in all for what only the server knows: is it archived, does another device score it. */
+const SERVER_CHECK_BUDGET_MS = 5_000;
 
 type PanelType = "stats" | "events" | "court" | "points" | null;
 
@@ -86,6 +100,18 @@ const initialMatchState: MatchState = {
   events: [],
   score: { home: 0, away: 0 },
 };
+
+/** Asks the server for scoring on this device. Never takes it from another device. */
+async function askToScore(syncManager: SyncManager, matchId: string): Promise<ClaimAnswer> {
+  try {
+    const result = await syncManager.claimMatch(matchId);
+    return result.claimed ? { kind: "claimed" } : { kind: "taken", holder: result.holder };
+  } catch (error) {
+    if (isClaimForbidden(error)) return { kind: "forbidden" };
+    console.warn("Could not check who scores this match, continuing as offline:", error);
+    return { kind: "unreachable" };
+  }
+}
 
 function LiveMatchPage({ matchId }: { matchId: string }) {
   const t = useTranslations("matches");
@@ -130,16 +156,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const guardActive = !isLoading && !!matchState.match && matchState.match.status !== "completed";
   useLeaveGuard({ active: guardActive, unsentCount });
   useKeepAwake(!!matchState.match && matchState.match.status !== "completed");
-  // The offline page's "Back to the live match" button reads it (public/offline.html).
-  const matchLoaded = !!matchState.match;
+  // The home page and the offline screens offer the match again while it is in progress.
+  const userId = useAuth().user?.id;
+  const matchStatus = matchState.match?.status;
   useEffect(() => {
-    if (!matchLoaded) return;
-    try {
-      sessionStorage.setItem(LAST_LIVE_MATCH_KEY, window.location.pathname + window.location.search);
-    } catch (error) {
-      console.warn("Could not save the live match URL:", error);
-    }
-  }, [matchLoaded]);
+    if (!userId || !matchStatus) return;
+    const url = window.location.pathname + window.location.search;
+    if (matchStatus === "completed") clearLastLiveMatch(url);
+    else saveLastLiveMatch(userId, url);
+  }, [userId, matchStatus]);
 
   const LOADING_STEPS = useMemo(
     () => [
@@ -159,25 +184,38 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   // Installed app: the layout's toolbar already shows the sync status.
   const nativeApp = useNativeApp();
 
-  const ensureScorerClaim = useCallback(async () => {
+  /** `isCurrent`: whether the load that asked is still the page's latest; a late answer to another one is dropped. */
+  const ensureScorerClaim = useCallback(async (budgetMs: number, isCurrent: () => boolean) => {
     if (!db) return;
-    const entry = await db.syncManager.tracked.entry(matchId);
-    if (entry?.claim === "lost") return; // read-only, see the effect below
+    const { tracked } = db.syncManager;
+    const claim = (await tracked.entry(matchId))?.claim;
+    if (claim === "lost") return; // read-only, see the effect below
     if (navigator.onLine) {
-      try {
-        const result = await db.syncManager.claimMatch(matchId);
-        if (!result.claimed) setClaimPrompt({ kind: "taken", holder: result.holder });
+      const asking = askToScore(db.syncManager, matchId);
+      const answer = await settleWithin(asking, budgetMs);
+      if (answer === "timeout") {
+        asking
+          .then(async (lateAnswer) => {
+            const now = (await tracked.entry(matchId))?.claim;
+            if (isCurrent()) setClaimPrompt((prompt) => promptAfterLateClaim(lateAnswer, prompt, { asked: claim, now }));
+          })
+          .catch((error) => console.warn("Reading the claim after a late answer failed:", error));
+      } else if (answer.kind !== "unreachable") {
+        if (answer.kind !== "claimed") setClaimPrompt(answer);
         return;
-      } catch (error) {
-        if (isClaimForbidden(error)) {
-          setClaimPrompt({ kind: "forbidden" });
-          return;
-        }
-        console.warn("Could not check who scores this match, continuing as offline:", error);
       }
     }
-    if (entry?.claim !== "held" && entry?.claim !== "pending-force") setClaimPrompt({ kind: "offline" });
+    if (claim !== "held" && claim !== "pending-force") setClaimPrompt({ kind: "offline" });
   }, [db, matchId]);
+
+  // Counts the loads: only the latest one, on a page still open, may act on a late answer.
+  const latestLoad = useRef(0);
+  useEffect(
+    () => () => {
+      latestLoad.current += 1;
+    },
+    []
+  );
 
   /**
    * Loads the match from the local database (after syncing it). Returns whether it worked.
@@ -186,6 +224,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
    */
   const loadMatchData = useCallback(async ({ leaveOnFailure = true }: { leaveOnFailure?: boolean } = {}): Promise<boolean> => {
     if (!db) return false;
+    const load = ++latestLoad.current;
 
     try {
       setIsLoading(true);
@@ -232,8 +271,12 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         }
       }
 
-      // The local copy carries no archive flag: ask the server whenever online. A failed check is ignored.
-      if (online && (await matchApi.isMatchArchived(matchId).catch(() => false))) {
+      // The local copy carries no archive flag: ask the server whenever online. A failed or late answer is ignored.
+      const askedAt = Date.now();
+      const archived =
+        online && (await settleWithin(matchApi.isMatchArchived(matchId).catch(() => false), SERVER_CHECK_BUDGET_MS));
+      const claimBudgetMs = Math.max(0, SERVER_CHECK_BUDGET_MS - (Date.now() - askedAt));
+      if (archived === true) {
         // Best effort: an archived match stops replicating on this device (a match with unsent changes is kept).
         await db.syncManager.forgetMatch(matchId).catch(() => {});
         throw new LiveLoadError("archived");
@@ -270,7 +313,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       }
       const format = formatDoc.toMutableJSON();
       match.match_formats = format as MatchFormat;
-      if (match.status !== "completed") await ensureScorerClaim();
+      if (match.status !== "completed") {
+        await ensureScorerClaim(claimBudgetMs, () => latestLoad.current === load);
+      }
 
       const teamDocs = homeAndAwayTeams(
         match,
@@ -385,11 +430,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     } catch (error) {
       console.error("Failed to load match data:", error);
       if (leaveOnFailure) {
+        const reason = liveLoadFailureReason(error);
+        if (reason === "archived" || reason === "matchNotFound") {
+          clearLastLiveMatch(window.location.pathname + window.location.search);
+        }
         // Never back to the list without a word: say why.
         toast({
           variant: "destructive",
           title: t("live.left.title"),
-          description: t(`live.left.reasons.${liveLoadFailureReason(error)}`),
+          description: t(`live.left.reasons.${reason}`),
         });
         router.push(routes.matches());
       }

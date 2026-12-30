@@ -3,6 +3,7 @@ import type { Database } from "@/lib/supabase/types";
 import { saveBlob } from "@/lib/report/download";
 import { createWebPlatform } from "../shared/sync";
 import { supabaseConfig } from "../supabase-config";
+import { boundedFetch } from "../supabase-fetch";
 import type { Platform } from "../types";
 import { webNative } from "./native";
 import { WebAnalytics } from "./analytics";
@@ -16,7 +17,10 @@ export const platform: Platform = {
   createSupabaseClient: () => {
     const { url, anonKey } = supabaseConfig();
     // Cookie session: the proxy refreshes it and the report route can read it.
-    return createBrowserClient<Database>(url, anonKey, { auth: { persistSession: true, detectSessionInUrl: true } });
+    return createBrowserClient<Database>(url, anonKey, {
+      auth: { persistSession: true, detectSessionInUrl: true },
+      global: { fetch: boundedFetch },
+    });
   },
   ServiceWorker: WebServiceWorker,
   Analytics: WebAnalytics,

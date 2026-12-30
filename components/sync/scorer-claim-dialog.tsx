@@ -11,10 +11,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import type { ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
+import type { ClaimPrompt } from "@/lib/rxdb/sync/claim-flow";
 import { formatTime } from "./format";
-
-export type ClaimPrompt = { kind: "taken"; holder: ScorerInfo } | { kind: "offline" } | { kind: "forbidden" };
 
 /**
  * Asks before scoring a match another device holds, or one whose holder can't be checked offline.

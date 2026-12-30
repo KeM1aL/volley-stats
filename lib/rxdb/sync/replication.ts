@@ -179,6 +179,9 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
         batchSize: options.push.batchSize ?? 50,
         modifier: options.push.modifier,
         async handler(rows: RxReplicationWriteToMasterRow<any>[]) {
+          // Without a session supabase-js sends the anon key. A write sent with it must not be judged once the
+          // session is back: it would look refused for good. `update` checks again for one lost meanwhile.
+          if (!(await hasSession())) throw new PushRetryError([NO_SESSION.message!]);
           const { gate, reporter } = options.push!;
           const conflicts: WithDeleted<any>[] = [];
           const retryReasons: string[] = [];

@@ -1,6 +1,6 @@
 import { defaultCache } from '@serwist/turbopack/worker';
 import type { PrecacheEntry, SerwistGlobalConfig } from 'serwist';
-import { NetworkOnly, Serwist } from 'serwist';
+import { ExpirationPlugin, NetworkFirst, NetworkOnly, Serwist } from 'serwist';
 
 declare global {
   interface WorkerGlobalScope extends SerwistGlobalConfig {
@@ -28,6 +28,18 @@ const serwist = new Serwist({
         url.hostname.endsWith('.supabase.co') &&
         /^\/(rest|auth|functions|realtime)\/v1\//.test(url.pathname),
       handler: new NetworkOnly(),
+    },
+    // The two pages that lead back to a live match open from their saved copy when the server stays silent.
+    // Same cache and limits as defaultCache's rule for pages ("others"): that is where the copies of earlier
+    // visits are, those of cacheOnNavigation included.
+    {
+      matcher: ({ request, sameOrigin, url }) =>
+        sameOrigin && request.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/matches/live'),
+      handler: new NetworkFirst({
+        cacheName: 'others',
+        networkTimeoutSeconds: 5,
+        plugins: [new ExpirationPlugin({ maxEntries: 32, maxAgeSeconds: 24 * 60 * 60 })],
+      }),
     },
     ...defaultCache,
   ],

@@ -1,22 +1,14 @@
 "use client";
 
 import { useReducer, useState, type ReactNode } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { LAST_LIVE_MATCH_KEY } from "@/components/providers/leave-guard-provider";
+import { ResumeLiveMatchButton } from "@/components/matches/resume-live-match";
 import { useOnlineStatus } from "@/hooks/use-online-status";
 import { normalizePath, requiresConnection } from "@/lib/routes";
 import { supabaseConfig } from "@/lib/platform/supabase-config";
-
-function readLastLiveMatch(): string | null {
-  try {
-    return sessionStorage.getItem(LAST_LIVE_MATCH_KEY);
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Screens that load everything from Supabase (lists, team pages) would open empty offline. A screen
@@ -71,8 +63,6 @@ async function probeConnection(): Promise<boolean> {
 
 function OfflineScreen({ onRetry }: { onRetry: () => Promise<void> }) {
   const t = useTranslations("common.offline");
-  const router = useRouter();
-  const lastLiveMatch = readLastLiveMatch();
   const [checking, setChecking] = useState(false);
   const retry = async () => {
     setChecking(true);
@@ -90,16 +80,14 @@ function OfflineScreen({ onRetry }: { onRetry: () => Promise<void> }) {
         <h1 className="text-xl font-semibold">{t("title")}</h1>
         <p className="text-muted-foreground">{t("body")}</p>
         <div className="flex flex-col gap-2">
-          {lastLiveMatch ? (
-            <Button type="button" onClick={() => router.push(lastLiveMatch)}>
-              {t("backToLive")}
-            </Button>
-          ) : (
-            // Never to /matches: it needs a connection too.
-            <Button type="button" onClick={() => window.history.back()}>
-              {t("goBack")}
-            </Button>
-          )}
+          <ResumeLiveMatchButton
+            fallback={
+              // Never to /matches: it needs a connection too.
+              <Button type="button" onClick={() => window.history.back()}>
+                {t("goBack")}
+              </Button>
+            }
+          />
           <Button type="button" variant="outline" disabled={checking} onClick={() => void retry()}>
             {t("retry")}
           </Button>
