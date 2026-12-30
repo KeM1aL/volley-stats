@@ -139,7 +139,7 @@ setMatchState(state)
 
 **Key Features**:
 - Each command captures previous and next `MatchState`
-- Bidirectional operations (execute/undo); `history.redo()` re-executes
+- Bidirectional operations (execute/undo); `history.redo(matchState)` re-executes (no screen offers it)
 - Stack-based history (max 50 operations), kept in memory (`useRef`) for the page session
 - The history only applies to the `MatchState` it last returned: a match loaded again (reload, scoring taken over or taken back) starts with nothing to undo
 - Commands write match data to RxDB (works offline); SyncManager replicates it to Supabase

@@ -119,8 +119,6 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const [refreshFailed, setRefreshFailed] = useState(false);
   const scoringBlocked = !!lostClaim || !!claimPrompt || refreshing || refreshFailed;
   const undoAvailable = !scoringBlocked && history.canUndo(matchState);
-  // A second tap before the screen changes would undo two actions, with overlapping writes on the same set.
-  const undoRunning = useRef(false);
   // True while this page runs its own claim flow (forced claim, take-back): the background detection
   // of a completed take-back leaves those alone. `refreshRunning` allows one refresh at a time.
   const ownClaimFlow = useRef(false);
@@ -560,7 +558,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   const onSetSetupComplete = useCallback(
     async (newSet: Set) => {
-      if (!db || scoringBlocked) return;
+      if (!db || scoringBlocked || history.isBusy()) return;
       const command = new SetSetupCommand(matchState, newSet, db);
 
       try {
@@ -580,7 +578,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   const onSubstitutionRecorded = useCallback(
     async (substitution: Substitution) => {
-      if (!db || scoringBlocked) return;
+      if (!db || scoringBlocked || history.isBusy()) return;
       const command = new SubstitutionCommand(matchState, substitution, db);
 
       try {
@@ -664,7 +662,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   const onPlayerStatRecorded = useCallback(
     async (stat: PlayerStat) => {
-      if (!db || scoringBlocked) return;
+      if (!db || scoringBlocked || history.isBusy()) return;
 
       const command = new PlayerStatCommand(matchState, stat, db);
       try {
@@ -688,7 +686,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   const onPointRecorded = useCallback(
     async (point: ScorePoint) => {
-      if (!db || scoringBlocked) return;
+      if (!db || scoringBlocked || history.isBusy()) return;
       if (!matchState.currentSet || !matchState.match) return;
 
       const myTeam = managedTeam!.id === point.scoring_team_id;
@@ -728,8 +726,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   };
 
   const handleUndo = async () => {
-    if (!undoAvailable || undoRunning.current) return;
-    undoRunning.current = true;
+    if (history.isBusy()) return;
     try {
       const state = await history.undo(matchState);
       setMatchState(state);
@@ -745,8 +742,6 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         title: t("live.failedUndoAction"),
         description: t("live.failedUndoAction"),
       });
-    } finally {
-      undoRunning.current = false;
     }
   };
 
@@ -974,8 +969,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         <StatTracker
           onStat={onPlayerStatRecorded}
           onPoint={onPointRecorded}
-          onUndo={handleUndo}
-          canUndo={undoAvailable}
+          onUndo={undoAvailable ? handleUndo : undefined}
           playerById={teamPlayerById}
           opponentTeam={opponentTeam!}
           managedTeam={managedTeam!}

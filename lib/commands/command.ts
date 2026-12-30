@@ -23,17 +23,19 @@ export interface MatchState {
  * The actions of this page session that can be undone. A command restores the whole match state from
  * before it, so the history only applies to the state its last operation returned: once the screen shows
  * another one (match loaded again, scoring taken over or taken back from another device), undoing an
- * older command would write a stale score over the match. Every method takes the state on screen.
+ * older command would write a stale score over the match. Its operations take the state on screen.
  */
 export class CommandHistory {
   private undoStack: Command[] = [];
   private redoStack: Command[] = [];
   private maxSize: number = 50;
   private lastState: MatchState | null = null;
+  private busy = false;
 
   async executeCommand(command: Command, displayed: MatchState): Promise<MatchState> {
     if (displayed !== this.lastState) this.clear();
 
+    this.busy = true;
     try {
       const state = await command.execute();
       this.undoStack.push(command);
@@ -48,6 +50,8 @@ export class CommandHistory {
     } catch (error) {
       console.error('Command execution failed:', error);
       throw error;
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -56,6 +60,7 @@ export class CommandHistory {
     // Error identifier maps to translation key: errors.commands.noUndo
     if (!command) throw new Error("noUndo");
 
+    this.busy = true;
     try {
       const state = await command.undo();
       this.redoStack.push(command);
@@ -65,6 +70,8 @@ export class CommandHistory {
       console.error('Undo operation failed:', error);
       this.undoStack.push(command); // Restore command to stack
       throw error;
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -73,6 +80,7 @@ export class CommandHistory {
     // Error identifier maps to translation key: errors.commands.noRedo
     if (!command) throw new Error("noRedo");
 
+    this.busy = true;
     try {
       const state = await command.execute();
 
@@ -83,7 +91,17 @@ export class CommandHistory {
       console.error('Redo operation failed:', error);
       this.redoStack.push(command); // Restore command to stack
       throw error;
+    } finally {
+      this.busy = false;
     }
+  }
+
+  /**
+   * An action or an undo is being written: the screen still shows the state from before it, so nothing
+   * else may start (a command built from that state would overlap the running writes).
+   */
+  isBusy(): boolean {
+    return this.busy;
   }
 
   canUndo(displayed: MatchState): boolean {

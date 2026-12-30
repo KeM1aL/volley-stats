@@ -34,8 +34,8 @@ type StatTrackerProps = {
   playerById: Map<string, TeamMember>;
   onPoint: (point: ScorePoint) => Promise<void>;
   onStat: (stat: PlayerStat) => Promise<void>;
-  onUndo: () => Promise<void>;
-  canUndo: boolean;
+  /** Absent when there is nothing to undo. */
+  onUndo?: () => Promise<void>;
 };
 
 const inGameStatTypes = [StatType.SPIKE, StatType.BLOCK, StatType.DEFENSE];
@@ -69,7 +69,6 @@ export function StatTracker({
   onPoint,
   onStat,
   onUndo,
-  canUndo,
 }: StatTrackerProps) {
   const t = useTranslations("matches");
   const { localDb: db } = useLocalDb();
@@ -346,8 +345,8 @@ export function StatTracker({
             {/* Undo button */}
             <Button
               variant="outline"
-              onClick={() => onUndo()}
-              disabled={isRecording || isLoading || !canUndo}
+              onClick={() => void onUndo?.()}
+              disabled={isRecording || isLoading || !onUndo}
               className="h-7 text-[10px] font-semibold"
             >
               <RotateCcw className="h-3 w-3 mr-1" /> {t("live.undo")}
@@ -498,8 +497,8 @@ export function StatTracker({
         <div className="grid grid-cols-1">
           <Button
             variant="outline"
-            onClick={() => onUndo()}
-            disabled={isRecording || isLoading || !canUndo}
+            onClick={() => void onUndo?.()}
+            disabled={isRecording || isLoading || !onUndo}
             className={cn(
               "min-h-9 sm:min-h-12 md:min-h-14 text-sm sm:text-base md:text-lg font-semibold transition-transform active:scale-95"
             )}

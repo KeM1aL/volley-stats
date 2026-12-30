@@ -90,4 +90,37 @@ describe("undo history of a live match", () => {
     expect(history.canUndo(scored)).toBe(true);
     expect(await history.undo(scored)).toBe(loaded);
   });
+
+  it("redoes an undone action, unless the match was loaded again", async () => {
+    const history = new CommandHistory();
+    const loaded = aState(0);
+    const scored = await history.executeCommand(aCommand(loaded, aState(1)), loaded);
+    const undone = await history.undo(scored);
+
+    const reloaded = aState(0);
+    expect(history.canRedo(reloaded)).toBe(false);
+    await expect(history.redo(reloaded)).rejects.toThrow("noRedo");
+
+    expect(await history.redo(undone)).toBe(scored);
+    expect(history.canUndo(scored)).toBe(true);
+  });
+
+  it("is busy while an action or its undo is being written, even when it fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const history = new CommandHistory();
+    const loaded = aState(0);
+    const command = aCommand(loaded, aState(1));
+    expect(history.isBusy()).toBe(false);
+
+    const recording = history.executeCommand(command, loaded);
+    expect(history.isBusy()).toBe(true);
+    const scored = await recording;
+    expect(history.isBusy()).toBe(false);
+
+    command.undo.mockRejectedValueOnce(new Error("storage closed"));
+    const undoing = history.undo(scored);
+    expect(history.isBusy()).toBe(true);
+    await expect(undoing).rejects.toThrow("storage closed");
+    expect(history.isBusy()).toBe(false);
+  });
 });
