@@ -19,3 +19,11 @@ describe("the two-point lead in a new match format", () => {
     expect(messages.form.decisivePointDesc).toContain("25-24");
   });
 });
+
+describe("the cancel button of a new match format", () => {
+  it.each(SUPPORTED_LOCALES)("shows the word in %s", async (locale) => {
+    const { default: messages } = await import(`@/messages/${locale}/index.ts`);
+    const html = renderHtml(createElement(MatchFormatForm, { onCancel: () => {} }), { locale, messages });
+    expect(html).toContain(`>${messages.common.actions.cancel}</button>`);
+  });
+});

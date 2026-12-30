@@ -244,7 +244,6 @@
     "matchFinishedOffline": "Partido finalizado. Redirigiendo a página de puntuación...",
     "mustBeOnlineToViewStats": "Debe estar en línea para ver las estadísticas",
     "actionUndone": "Acción desecha",
-    "lastActionUndone": "La última acción ha sido desecha",
     "failedUndoAction": "Error al deshacer acción",
     "matchPanel": "Panel del partido",
     "selectAPlayer": "Seleccione un jugador",

@@ -35,6 +35,12 @@ const toastVariants = cva(
         default: "border bg-background text-foreground",
         destructive:
           "destructive group border-destructive bg-destructive text-destructive-foreground",
+        // One line inside the bar above the live score (36px in the installed app, 40px or more on the
+        // web, 20px in fullscreen), so the score stays readable. Title only.
+        compact: cn(
+          "fixed inset-x-0 top-[3px] mx-auto w-fit space-x-0 border bg-background px-3 py-1 text-foreground [&>[toast-close]]:hidden in-[:fullscreen]:top-0 in-[:fullscreen]:py-0",
+          isMobileBuild && "top-[calc(3px+var(--safe-area-inset-top))]"
+        ),
       },
     },
     defaultVariants: {

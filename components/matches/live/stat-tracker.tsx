@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Match, TeamMember, PlayerStat, ScorePoint, Set, Team } from "@/lib/types";
 import { useLocalDb } from "@/components/providers/local-database-provider";
 import { Card, CardContent } from "@/components/ui/card";
@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { RotateCcw } from "lucide-react";
 import { useLandscape } from "@/hooks/use-landscape";
+import { selectionAfterSetChange } from "@/lib/matches/player-selection";
 
 type StatTrackerProps = {
   match: Match;
@@ -80,6 +81,7 @@ export function StatTracker({
   const [liberoPlayer, setLiberoPlayer] = useState<TeamMember | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const shownSet = useRef<Set | null>(null);
 
   useEffect(() => {
     const loadData = async () => {
@@ -112,11 +114,13 @@ export function StatTracker({
 
   useEffect(() => {
     const updateData = async () => {
+      const previousSet = shownSet.current;
+      shownSet.current = currentSet;
+      setSelectedPlayer((selected) => {
+        const playerId = selectionAfterSetChange(previousSet, currentSet, managedTeam.id, selected?.id ?? null);
+        return (playerId && playerById.get(playerId)) || null;
+      });
       if(currentSet.server_team_id === managedTeam.id) {
-        let servingPlayer = playerById.get(currentSet.current_lineup.p1!);
-        if(servingPlayer) {
-          setSelectedPlayer(servingPlayer);
-        }
         setAvailableStatTypes([StatType.SERVE,...inGameStatTypes])
       } else {
         setAvailableStatTypes([StatType.RECEPTION,...inGameStatTypes])
