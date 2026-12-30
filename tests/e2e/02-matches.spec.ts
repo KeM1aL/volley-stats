@@ -173,10 +173,11 @@ test.describe('Matches — full match flow', () => {
     while (!matchDone && setNumber < 5) {
       setNumber++;
 
-      // Setup next set (serving team auto-determined for sets 2–4, required again for set 5)
-      const servingTeamArg = setNumber === 5 ? teamName : undefined;
+      // Setup next set (the serving team is asked again for the deciding set only, whose number depends on the format)
+      await expect(page.getByTestId('set-setup').first()).toBeVisible();
+      const asksServingTeam = await page.getByTestId('serving-team-select').first().isVisible();
       await setupCourtPositions(page, playerNames.slice(0, 6), {
-        selectServingTeam: servingTeamArg,
+        selectServingTeam: asksServingTeam ? teamName : undefined,
       });
 
       matchDone = await playSetToCompletion(page, playerNames.slice(0, 6), false);
