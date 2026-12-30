@@ -9,8 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { MatchFormat, TeamMember, Set, Team } from "@/lib/types";
 import { PlayerPosition } from "@/lib/enums";
-
-export type NetPosition = "right" | "left" | "top" | "bottom";
+import { COURT_VIEWS, type NetPosition } from "@/lib/matches/court-views";
+import { existingPositions } from "@/lib/matches/set-lineup";
 
 interface CourtDiagramPanelProps {
   players: TeamMember[];
@@ -34,145 +34,7 @@ export function CourtDiagramPanel({
   const lineup = currentSet?.current_lineup || {};
   const playerById = new Map(players.map((p) => [p.id, p]));
 
-  let existingPositions: PlayerPosition[] = [];
-  let coordByPosition: {
-    [key in NetPosition]: {
-      [key in PlayerPosition]?: { x: string; y: string };
-    };
-  } = {
-    right: {},
-    left: {},
-    top: {},
-    bottom: {},
-  };
-
-  if (matchFormat) {
-    if (matchFormat.format === "2x2") {
-      existingPositions = [PlayerPosition.P1, PlayerPosition.P2];
-      coordByPosition = {
-        right: {
-          p1: { x: "25%", y: "75%" },
-          p2: { x: "25%", y: "25%" },
-        },
-        left: {
-          p2: { x: "75%", y: "75%" },
-          p1: { x: "75%", y: "25%" },
-        },
-        top: {
-          p1: { x: "25%", y: "75%" },
-          p2: { x: "75%", y: "75%" },
-        },
-        bottom: {
-          p1: { x: "75%", y: "25%" },
-          p2: { x: "25%", y: "25%" },
-        },
-      };
-    } else if (matchFormat.format === "3x3") {
-      existingPositions = [
-        PlayerPosition.P1,
-        PlayerPosition.P2,
-        PlayerPosition.P3,
-      ];
-      coordByPosition = {
-        right: {
-          p1: { x: "25%", y: "75%" },
-          p2: { x: "25%", y: "25%" },
-          p3: { x: "75%", y: "50%" },
-        },
-        left: {
-          p3: { x: "75%", y: "75%" },
-          p2: { x: "75%", y: "75%" },
-          p1: { x: "75%", y: "25%" },
-        },
-        top: {
-          p1: { x: "75%", y: "75%" },
-          p2: { x: "50%", y: "25%" },
-          p3: { x: "25%", y: "75%" },
-        },
-        bottom: {
-          p3: { x: "75%", y: "25%" },
-          p2: { x: "50%", y: "75%" },
-          p1: { x: "25%", y: "25%" },
-        },
-      };
-    } else if (matchFormat.format === "4x4") {
-      existingPositions = [
-        PlayerPosition.P1,
-        PlayerPosition.P2,
-        PlayerPosition.P3,
-        PlayerPosition.P4,
-      ];
-      coordByPosition = {
-        right: {
-          p1: { x: "40%", y: "80%" },
-          p2: { x: "80%", y: "50%" },
-          p3: { x: "40%", y: "20%" },
-          p4: { x: "25%", y: "50%" },
-        },
-        left: {
-          p4: { x: "75%", y: "50%" },
-          p3: { x: "70%", y: "80%" },
-          p2: { x: "20%", y: "50%" },
-          p1: { x: "70%", y: "20%" },
-        },
-        top: {
-          p1: { x: "50%", y: "80%" },
-          p2: { x: "80%", y: "25%" },
-          p3: { x: "50%", y: "15%" },
-          p4: { x: "20%", y: "25%" },
-        },
-        bottom: {
-          p1: { x: "50%", y: "25%" },
-          p2: { x: "20%", y: "75%" },
-          p3: { x: "50%", y: "85%" },
-          p4: { x: "80%", y: "75%" },
-        },
-      };
-    } else if (matchFormat.format === "6x6") {
-      existingPositions = [
-        PlayerPosition.P1,
-        PlayerPosition.P2,
-        PlayerPosition.P3,
-        PlayerPosition.P4,
-        PlayerPosition.P5,
-        PlayerPosition.P6,
-      ];
-      coordByPosition = {
-        right: {
-          p1: { x: "25%", y: "75%" },
-          p2: { x: "75%", y: "75%" },
-          p3: { x: "75%", y: "50%" },
-          p4: { x: "75%", y: "25%" },
-          p5: { x: "25%", y: "25%" },
-          p6: { x: "25%", y: "50%" },
-        },
-        left: {
-          p6: { x: "75%", y: "50%" },
-          p5: { x: "75%", y: "75%" },
-          p4: { x: "25%", y: "75%" },
-          p3: { x: "25%", y: "50%" },
-          p2: { x: "25%", y: "25%" },
-          p1: { x: "75%", y: "25%" },
-        },
-        top: {
-          p1: { x: "75%", y: "75%" },
-          p2: { x: "75%", y: "25%" },
-          p3: { x: "50%", y: "25%" },
-          p4: { x: "25%", y: "25%" },
-          p5: { x: "25%", y: "75%" },
-          p6: { x: "50%", y: "75%" },
-        },
-        bottom: {
-          p1: { x: "25%", y: "25%" },
-          p2: { x: "25%", y: "75%" },
-          p3: { x: "50%", y: "75%" },
-          p4: { x: "75%", y: "75%" },
-          p5: { x: "75%", y: "25%" },
-          p6: { x: "50%", y: "25%" },
-        },
-      };
-    }
-  }
+  const view = COURT_VIEWS[matchFormat?.format]?.[netPosition];
 
   const getServerPosition = (): PlayerPosition | null => {
     if (!currentSet || !matchFormat.rotation) return null;
@@ -263,7 +125,7 @@ export function CourtDiagramPanel({
                 )}
 
                 {/* Player positions */}
-                {existingPositions.map((pos) => {
+                {view && existingPositions(matchFormat.format).map((pos) => {
                   const playerId = lineup[pos];
                   const player = playerId ? playerById.get(playerId) : null;
                   const isServer =
@@ -274,8 +136,8 @@ export function CourtDiagramPanel({
                       key={pos}
                       className="absolute w-8 h-8 sm:w-10 sm:h-10 -translate-x-1/2 -translate-y-1/2"
                       style={{
-                        left: coordByPosition[netPosition][pos]?.x,
-                        top: coordByPosition[netPosition][pos]?.y,
+                        left: view[pos]?.x,
+                        top: view[pos]?.y,
                       }}
                     >
                       <div
