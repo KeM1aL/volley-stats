@@ -39,6 +39,8 @@ function setSetupHtml(options: { setsToWin: number; setNumber: number; onUndo?: 
       setNumber: options.setNumber,
       lineup: emptyLineup,
       onLineupChange: () => {},
+      servingTeamId: null,
+      onServingTeamChange: () => {},
       players: [],
       playerById: new Map(),
       homeTeam: { id: HOME_TEAM_ID, name: "Home" } as Team,
@@ -101,8 +103,9 @@ describe("the lineup of the set setup", () => {
     { format: "6x6", shown: ["#1", "#2", "#3", "#4", "#5", "#6"], rotated: ["#2", "#3", "#4", "#5", "#6", "#1"] },
   ];
 
-  /** The second set of a match, after a first one the players started in order. */
-  function secondSetSetup(format: string, rotation = true) {
+  /** The next set of a match (the second one, unless told otherwise), after one the players started in order. */
+  function nextSetSetup(format: string, options: { rotation?: boolean; setNumber?: number; servingTeamId?: string } = {}) {
+    const { rotation = true, setNumber = 2, servingTeamId = null } = options;
     const existing = existingPositions(format);
     const starters = Object.fromEntries(existing.map((position, index) => [position, PLAYER_IDS[index]]));
     const roles = Object.fromEntries(existing.map((_, index) => [PLAYER_IDS[index], PlayerRole.OUTSIDE_HITTER]));
@@ -115,11 +118,13 @@ describe("the lineup of the set setup", () => {
         createElement(SetSetup, {
           match: { id: MATCH_ID, match_formats: { format, rotation, sets_to_win: 3 } } as Match,
           sets: [firstSet],
-          setNumber: 2,
+          setNumber,
           lineup,
           onLineupChange: (change) => {
             lineup = change(lineup);
           },
+          servingTeamId,
+          onServingTeamChange: () => {},
           players,
           playerById,
           homeTeam: { id: HOME_TEAM_ID, name: "Home" } as Team,
@@ -128,6 +133,7 @@ describe("the lineup of the set setup", () => {
         })
       );
     return {
+      html,
       /** What the court shows, position after position. */
       court: () => [...html().matchAll(/data-testid="court-position-p\d".*?<span[^>]*>(.*?)<\/span>/g)].map((m) => m[1]),
       click: async (testId: string) => {
@@ -141,7 +147,7 @@ describe("the lineup of the set setup", () => {
 
   it.each(FORMATS)("turns by one position with the button in $format, even when the format does not rotate", async ({ format, shown, rotated }) => {
     for (const rotation of [true, false]) {
-      const setup = secondSetSetup(format, rotation);
+      const setup = nextSetSetup(format, { rotation });
       expect(setup.court()).toEqual(shown);
       await setup.click("rotate-players-btn");
       expect(setup.court()).toEqual(rotated);
@@ -149,7 +155,7 @@ describe("the lineup of the set setup", () => {
   });
 
   it("starts the set as displayed, with nothing typed", async () => {
-    const setup = secondSetSetup("6x6");
+    const setup = nextSetSetup("6x6");
     await setup.click("start-set-btn");
     const starters = { p1: "a", p2: "b", p3: "c", p4: "d", p5: "e", p6: "f" };
     expect(setup.started).toHaveLength(1);
@@ -158,13 +164,26 @@ describe("the lineup of the set setup", () => {
   });
 
   it("starts the set as displayed after two rotations", async () => {
-    const setup = secondSetSetup("6x6");
+    const setup = nextSetSetup("6x6");
     await setup.click("rotate-players-btn");
     await setup.click("rotate-players-btn");
     await setup.click("start-set-btn");
     const rotatedTwice = { p1: "c", p2: "d", p3: "e", p4: "f", p5: "a", p6: "b" };
     expect(setup.started[0]).toMatchObject({ first_lineup: rotatedTwice, current_lineup: rotatedTwice });
     expect(setup.started[0].player_roles).toEqual(setup.roles);
+  });
+
+  it("shows the team chosen to serve the deciding set and starts with it", async () => {
+    const placeholder = ">Select serving team</span>";
+    const notChosen = nextSetSetup("6x6", { setNumber: 5 });
+    expect(notChosen.html()).toContain(placeholder);
+    await notChosen.click("start-set-btn");
+    expect(notChosen.started).toEqual([]);
+
+    const chosen = nextSetSetup("6x6", { setNumber: 5, servingTeamId: AWAY_TEAM_ID });
+    expect(chosen.html()).not.toContain(placeholder);
+    await chosen.click("start-set-btn");
+    expect(chosen.started[0]).toMatchObject({ first_server_team_id: AWAY_TEAM_ID, server_team_id: AWAY_TEAM_ID });
   });
 
   it("offers the rotation at the first set too, away from the button that turns the court drawing", () => {

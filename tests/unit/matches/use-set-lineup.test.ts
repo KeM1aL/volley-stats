@@ -13,22 +13,25 @@ interface Step {
   available: string[];
   /** What the scorer does on this step's screen, one after the other. */
   changes?: Change[];
+  /** The team the scorer then chooses to serve. */
+  serving?: string;
 }
 
-/** Goes through the steps in one mounted component and returns the lineup each step showed at first. */
-function play(steps: Step[]): SetLineup[] {
-  const shown: SetLineup[] = [];
+/** Goes through the steps in one mounted component and returns what each step showed at first. */
+function playSets(steps: Step[]) {
+  const shown: Array<{ lineup: SetLineup; servingTeamId: string | null }> = [];
   function Page() {
     const [step, setStep] = useState(0);
-    const { previousSet, available, changes = [] } = steps[step];
-    const { lineup, changeLineup } = useSetLineup(
+    const { previousSet, available, changes = [], serving } = steps[step];
+    const { lineup, changeLineup, servingTeamId, chooseServingTeam } = useSetLineup(
       previousSet,
       new Map(available.map((id) => [id, { id } as TeamMember])),
       "2x2"
     );
-    shown.push(lineup);
+    shown.push({ lineup, servingTeamId });
     if (step < steps.length - 1) {
       changes.forEach(changeLineup);
+      if (serving) chooseServingTeam(serving);
       setStep(step + 1);
     }
     return null;
@@ -36,6 +39,8 @@ function play(steps: Step[]): SetLineup[] {
   renderHtml(createElement(Page));
   return shown;
 }
+
+const play = (steps: Step[]) => playSets(steps).map(({ lineup }) => lineup);
 
 const previousSet = (id: string) =>
   aSet("match", {
@@ -86,5 +91,29 @@ describe("the lineup being prepared for the next set", () => {
     expect(second.positions).toEqual({ p1: "a", p2: "b" });
     expect(third.positions).toEqual({ p1: "a", p2: "b" });
     expect(undone.positions).toEqual({ p1: "b", p2: "a" });
+  });
+});
+
+describe("the team chosen to serve the next set", () => {
+  const available = ["a", "b"];
+
+  it("is kept with the lineup when the page is updated, and found again after an undo", () => {
+    const shown = playSets([
+      { previousSet: null, available, serving: "home" },
+      { previousSet: null, available: ["a", "b", "late"], changes: [rotate] },
+      { previousSet: previousSet("set-1"), available },
+      { previousSet: null, available },
+    ]);
+    expect(shown.map(({ servingTeamId }) => servingTeamId)).toEqual([null, "home", null, "home"]);
+  });
+
+  it("is never the one of another set", () => {
+    const shown = playSets([
+      { previousSet: null, available, serving: "home" },
+      { previousSet: previousSet("set-1"), available },
+      { previousSet: previousSet("set-2"), available, serving: "away" },
+      { previousSet: previousSet("set-2"), available },
+    ]);
+    expect(shown.map(({ servingTeamId }) => servingTeamId)).toEqual([null, null, null, "away"]);
   });
 });

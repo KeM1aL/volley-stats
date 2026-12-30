@@ -135,7 +135,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const [loadingStep, setLoadingStep] = useState(0);
   const history = useCommandHistory();
   // On the set setup screen, the current set is the one that just ended.
-  const { lineup: nextLineup, changeLineup: changeNextLineup } = useSetLineup(
+  const nextSet = useSetLineup(
     matchState.currentSet,
     teamPlayerById,
     matchState.match?.match_formats?.format
@@ -1010,8 +1010,10 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
             setNumber={matchState.currentSet ? matchState.currentSet.set_number + 1 : 1}
             players={teamPlayers}
             playerById={teamPlayerById}
-            lineup={nextLineup}
-            onLineupChange={changeNextLineup}
+            lineup={nextSet.lineup}
+            onLineupChange={nextSet.changeLineup}
+            servingTeamId={nextSet.servingTeamId}
+            onServingTeamChange={nextSet.chooseServingTeam}
             onComplete={onSetSetupComplete}
             onAddLatePlayer={onAddLatePlayer}
             onUndo={undoAvailable ? handleUndo : undefined}

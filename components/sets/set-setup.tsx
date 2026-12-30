@@ -48,6 +48,9 @@ type SetSetupProps = {
   lineup: SetLineup;
   /** Changes the lineup from what it is when the change applies, not from the one displayed. */
   onLineupChange: (change: (lineup: SetLineup) => SetLineup) => void;
+  /** The team chosen to serve first, or null. Only asked at the first and the deciding set. */
+  servingTeamId: string | null;
+  onServingTeamChange: (teamId: string) => void;
   onComplete: (set: Set) => Promise<void>;
   onAddLatePlayer?: () => Promise<TeamMember | null>;
   /** Undoes the last action, usually the point that ended the previous set. Absent when there is nothing to undo. */
@@ -64,6 +67,8 @@ export function SetSetup({
   setNumber,
   lineup,
   onLineupChange,
+  servingTeamId,
+  onServingTeamChange,
   onComplete,
   onAddLatePlayer,
   onUndo,
@@ -74,7 +79,6 @@ export function SetSetup({
   const tc = useTranslations("common");
   const [selectedPosition, setSelectedPosition] =
     useState<PlayerPosition | null>(null);
-  const [serverTeamId, setServerTeamId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   // Same number as in ScorePointCommand, which plays this set to point_final_set.
@@ -136,7 +140,7 @@ export function SetSetup({
       });
       return;
     }
-    if (asksServingTeam && !serverTeamId) {
+    if (asksServingTeam && !servingTeamId) {
       toast({
         variant: "destructive",
         title: tc("errors.generalError"),
@@ -145,7 +149,7 @@ export function SetSetup({
       setIsLoading(false);
       return;
     }
-    let setServerTeamId = serverTeamId;
+    let setServerTeamId = servingTeamId;
     if (!setServerTeamId) {
       if (sets[sets.length - 1].first_server_team_id === homeTeam.id) {
         setServerTeamId = awayTeam.id;
@@ -206,9 +210,7 @@ export function SetSetup({
             <div className="grid grid-cols-1 gap-4">
               <div>
                 <Label>{t("sets.selectServingTeam")}</Label>
-                <Select
-                  onValueChange={(value) => setServerTeamId(value as string)}
-                >
+                <Select value={servingTeamId ?? ""} onValueChange={onServingTeamChange}>
                   <SelectTrigger data-testid="serving-team-select">
                     <SelectValue placeholder={t("sets.selectServingTeam")} />
                   </SelectTrigger>
