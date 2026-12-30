@@ -31,7 +31,9 @@ export async function updateSession(request: NextRequest) {
           supabaseResponse = NextResponse.next({
             request,
           })
-          cookiesToSet.forEach(({ name, value }) => supabaseResponse.cookies.set(name, value))
+          // The options carry the lifetime: without them the browser forgets a renewed session when it
+          // closes, and keeps an empty cookie instead of deleting a refused one.
+          cookiesToSet.forEach(({ name, value, options }) => supabaseResponse.cookies.set(name, value, options))
         },
       },
     }
