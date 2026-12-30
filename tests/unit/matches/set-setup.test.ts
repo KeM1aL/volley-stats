@@ -1,9 +1,11 @@
-import { createElement } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { CourtDiagram } from "@/components/matches/live/court-diagram";
+import { PlayerSelector } from "@/components/matches/live/player-selector";
 import type { ButtonProps } from "@/components/ui/button";
 import { SetSetup } from "@/components/sets/set-setup";
-import { PlayerRole } from "@/lib/enums";
-import { emptyLineup, existingPositions, lineupFromSet, type SetLineup } from "@/lib/matches/set-lineup";
+import { PlayerPosition, PlayerRole } from "@/lib/enums";
+import { emptyLineup, existingPositions, lineupFromSet, setRole, type SetLineup } from "@/lib/matches/set-lineup";
 import type { Match, Set, Team, TeamMember } from "@/lib/types";
 import { aSet, AWAY_TEAM_ID, HOME_TEAM_ID } from "../helpers/fixtures";
 import { renderHtml } from "../helpers/render";
@@ -191,5 +193,60 @@ describe("the lineup of the set setup", () => {
     expect(html).toContain('data-testid="rotate-players-btn"');
     expect(html).toContain("Rotate Players");
     expect(html).toContain("Rotate Court");
+  });
+});
+
+describe("picking a player for a position", () => {
+  const setter = { id: "a", name: "Name a", number: 1, position: "setter" } as TeamMember;
+  const opposite = { id: "b", name: "Name b", number: 2, position: "opposite" } as TeamMember;
+  const { P1 } = PlayerPosition;
+
+  /** The props of the first element of a component in what another one returned. */
+  function propsOf<P>(tree: ReactNode, component: (props: P) => ReactNode): P | null {
+    if (Array.isArray(tree)) return tree.map((child) => propsOf(child, component)).find(Boolean) ?? null;
+    if (!isValidElement(tree)) return null;
+    const { type, props } = tree as ReactElement<{ children?: ReactNode }>;
+    return type === component ? (props as P) : propsOf(props.children, component);
+  }
+
+  /** The lineup once the scorer opened P1 and picked the player there. */
+  function pickAtP1(lineup: SetLineup, player: TeamMember): SetLineup {
+    let picked = lineup;
+    let pick: ((player: TeamMember) => void) | undefined;
+    // Calls the screen as a hook would be, to reach the state it keeps: which position is open
+    const useScreen = SetSetup;
+    function Screen() {
+      const tree = useScreen({
+        match: { id: MATCH_ID, match_formats: { format: "2x2", sets_to_win: 3 } } as Match,
+        sets: [],
+        setNumber: 1,
+        lineup,
+        onLineupChange: (change) => {
+          picked = change(picked);
+        },
+        servingTeamId: null,
+        onServingTeamChange: () => {},
+        players: [setter, opposite],
+        playerById: new Map([setter, opposite].map((member) => [member.id, member])),
+        homeTeam: { id: HOME_TEAM_ID, name: "Home" } as Team,
+        awayTeam: { id: AWAY_TEAM_ID, name: "Away" } as Team,
+        onComplete: async () => {},
+      });
+      pick = propsOf(tree, PlayerSelector)?.onPlayerSelect;
+      if (!pick) propsOf(tree, CourtDiagram)!.onSelect!(P1);
+      return null;
+    }
+    renderHtml(createElement(Screen));
+    pick!(player);
+    return picked;
+  }
+
+  it("keeps the role chosen by hand when it is the player already there", () => {
+    const placed = pickAtP1(emptyLineup, setter);
+    expect(placed).toMatchObject({ positions: { p1: "a" }, roles: { a: PlayerRole.SETTER } });
+
+    const chosenByHand = setRole(placed, P1, PlayerRole.MIDDLE_HITTER);
+    expect(pickAtP1(chosenByHand, setter)).toEqual(chosenByHand);
+    expect(pickAtP1(chosenByHand, opposite)).toMatchObject({ positions: { p1: "b" }, roles: { b: PlayerRole.OPPOSITE } });
   });
 });
