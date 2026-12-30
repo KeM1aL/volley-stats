@@ -244,7 +244,6 @@
     "matchFinishedOffline": "Match terminé. Redirection vers la page de score...",
     "mustBeOnlineToViewStats": "Vous devez être en ligne pour voir les statistiques",
     "actionUndone": "Action annulée",
-    "lastActionUndone": "La dernière action a été annulée",
     "failedUndoAction": "Échec de l'annulation de l'action",
     "matchPanel": "Panneau du match",
     "selectAPlayer": "Sélectionnez un joueur",

@@ -731,10 +731,8 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       const state = await history.undo(matchState);
       setMatchState(state);
 
-      toast({
-        title: t("live.actionUndone"),
-        description: t("live.lastActionUndone"),
-      });
+      // Compact: the user checks the score right after an undo.
+      toast({ variant: "compact", title: t("live.actionUndone") });
     } catch (error) {
       console.error("Failed to undo action:", error);
       toast({
