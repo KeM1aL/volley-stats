@@ -45,6 +45,20 @@ describe("scoring device claim", () => {
     expect((await a.manager.claimMatch(matchId, true)).claimed).toBe(true);
   });
 
+  it("leaves the match to the device holding it when an unforced claim is answered late", async () => {
+    server.setScorer(matchId, { deviceId: "device-b", name: "Sam" });
+    const a = await device();
+    await a.openMatch(matchId);
+    server.hang("rpc:claim_match_scorer");
+    const claim = a.manager.claimMatch(matchId);
+    await waitFor(() => server.hungCount > 0, { message: "the claim sent, not answered" });
+    expect((await a.manager.tracked.entry(matchId))?.claim).toBeNull();
+    server.releaseHung();
+    expect(await claim).toMatchObject({ claimed: false, holder: { deviceId: "device-b" } });
+    expect((await a.manager.tracked.entry(matchId))?.claim).toBeNull();
+    expect(server.row("matches", matchId)!.scorer_device_id).toBe("device-b");
+  });
+
   it("confirms an offline claim before any row of the match uploads", async () => {
     server.setScorer(matchId, { deviceId: "device-b" });
     const a = await device();
