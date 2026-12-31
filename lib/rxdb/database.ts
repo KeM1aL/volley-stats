@@ -31,7 +31,9 @@ let dbPromise: Promise<VolleyballDatabase> | null = null;
 
 // RxDB major versions do not share an on-disk format. Bump DB_GENERATION when
 // upgrading RxDB's major version: databases from older generations are deleted
-// and the live match re-syncs from Supabase (syncMatch).
+// and the live match re-syncs from Supabase (syncMatch). What is on the device only
+// is deleted with them: the scores put aside (sync/set-aside.ts) and the changes not
+// sent yet. Move them to the new database first.
 const DB_BASE_NAME = "volleystats_db";
 const DB_GENERATION = "v17";
 const DB_CURRENT_NAME = `${DB_BASE_NAME}_${DB_GENERATION}`;

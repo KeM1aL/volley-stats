@@ -20,12 +20,11 @@ import { formatTime } from "./format";
 const MESSAGES = {
   "taken-over": "claim.takenOverBanner",
   replaced: "claim.replacedBanner",
-  "scored-twice": "claim.scoredTwiceBanner",
 } as const;
 
 /**
- * Another device scores the match: shown instead of the scoring controls once it took the match over, or above them when
- * both devices score. Scoring can be taken (back) after a confirmation: the more complete of the two records is then kept.
+ * Another device scores the match, and nothing of it is unsent here: shown instead of the scoring controls. Scoring can be
+ * taken (back) after a confirmation, from the score on the server.
  */
 export function TakenOverBanner({
   holder,
@@ -33,7 +32,7 @@ export function TakenOverBanner({
   onTakeBack,
 }: {
   holder: ScorerInfo | null;
-  /** `replaced`: its record took the place of the one made here. `scored-twice`: the match is scored here too. */
+  /** `replaced`: a person kept the other device's score, which took the place of the one made here. */
   state: keyof typeof MESSAGES;
   onTakeBack: () => void;
 }) {

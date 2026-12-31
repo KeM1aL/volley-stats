@@ -1,4 +1,4 @@
-// The number of unsent changes, mirrored in localStorage so the database reset
+// How many unsent changes and scores put aside are on this device only, mirrored in localStorage so the database reset
 // guard (lib/rxdb/database.ts) can read it even when the database can't open.
 const HINT_KEY = "volleystats:unsent-changes";
 

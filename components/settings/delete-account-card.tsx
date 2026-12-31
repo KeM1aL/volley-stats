@@ -40,11 +40,15 @@ interface DeleteAccountCardProps {
   userId: string;
   /** Live-match changes not uploaded, pending and refused; null while unknown (the local database is not open). */
   unsentChanges: UnsentBreakdown | null;
+  /** Scores put aside on this device: only this account can save its files. */
+  setAsideCount: number;
+  /** Whether some are there right before the local database would be deleted. */
+  hasSetAside: () => Promise<boolean>;
   /** Drops the changes the server refused (SyncManager.discardRejected). */
   onDiscardRejected: () => Promise<number>;
 }
 
-export function DeleteAccountCard({ email, userId, unsentChanges, onDiscardRejected }: DeleteAccountCardProps) {
+export function DeleteAccountCard({ email, userId, unsentChanges, setAsideCount, hasSetAside, onDiscardRejected }: DeleteAccountCardProps) {
   const t = useTranslations("settings.deleteAccount");
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -155,7 +159,8 @@ export function DeleteAccountCard({ email, userId, unsentChanges, onDiscardRejec
       // Storage unavailable: nothing to remove.
     }
     try {
-      await removeRxDatabase(getDatabaseName(), getStorage());
+      // The scores put aside are in it, and the app never removes one.
+      if (!(await hasSetAside())) await removeRxDatabase(getDatabaseName(), getStorage());
     } catch (removeError) {
       console.warn("Could not remove the local database:", removeError);
     }
@@ -214,6 +219,12 @@ export function DeleteAccountCard({ email, userId, unsentChanges, onDiscardRejec
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
+
+          {setAsideCount > 0 && (
+            <p className="text-sm font-medium" data-testid="delete-account-set-aside">
+              {t("setAsideFirst")}
+            </p>
+          )}
 
           {loading && (
             <div className="flex justify-center py-4" data-testid="delete-account-loading">

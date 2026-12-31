@@ -7,14 +7,17 @@
     "otherAccount": "Hay cambios de otra cuenta esperando en este dispositivo",
     "retry": "Reintentar",
     "matchLine": "{pending} pendientes · {rejected} sin guardar",
-    "superseded": "No enviado: {name} tomó el control del registro a las {time}",
     "unknownScorer": "otro anotador",
     "allSavedToast": "Todos los datos del partido están guardados en el servidor",
-    "noIssues": "Todo lo registrado en este dispositivo está en el servidor."
+    "noIssues": "Todo lo registrado en este dispositivo está en el servidor.",
+    "choice": "Un marcador por elegir: un partido se registró en dos dispositivos",
+    "openChoice": "Elegir el marcador",
+    "setAside": "Nada más que enviar. Un marcador no conservado está solo en este dispositivo"
   },
   "flag": {
     "pending": "Aún no enviado",
-    "problem": "Algunos cambios no se pudieron guardar"
+    "problem": "Algunos cambios no se pudieron guardar",
+    "choice": "Dos marcadores, falta elegir"
   },
   "errors": {
     "rls": "El servidor rechazó este cambio (sin permiso).",
@@ -27,7 +30,7 @@
     "too_many_attempts": "No se pudo guardar tras varios intentos.",
     "too_slow": "La conexión es demasiado lenta para enviar todo el marcador. Se queda en este dispositivo.",
     "not_stored": "El servidor no guardó el marcador tal como se envió. Se queda en este dispositivo.",
-    "server_outdated": "El servidor aún no está listo para esta versión de la aplicación. El marcador se queda en este dispositivo.",
+    "server_outdated": "El servidor no está listo para esta versión. Los dos marcadores se quedan donde están.",
     "scorer_mismatch": "Otro dispositivo tomó el control del registro.",
     "unknown": "Error desconocido del servidor."
   },
@@ -47,17 +50,16 @@
   "claim": {
     "takenTitle": "Otra persona está registrando este partido",
     "takenBody": "{name} está registrando este partido en {device} (últimos datos recibidos a las {time}).",
-    "takenWarning": "Si tomas el control, continúas desde el marcador del servidor. Si los dos dispositivos registraron este partido, se conserva el marcador más completo.",
+    "takenWarning": "Si tomas el control, continúas desde el marcador del servidor.",
     "takeOver": "Tomar el control del registro",
     "cancel": "Cancelar",
     "offlineTitle": "No se puede comprobar quién registra",
     "offlineBody": "Estás sin conexión, así que la aplicación no puede comprobar si otra persona está registrando este partido. ¿Registrar en este dispositivo?",
     "offlineConfirm": "Registrar en este dispositivo",
     "takenOverBanner": "{name} tomó el control del registro en {device} a las {time}.",
-    "replacedBanner": "{name} volvió a tomar el control en {device} a las {time}. Ese marcador era más completo y sustituyó al registrado aquí.",
-    "scoredTwiceBanner": "{name} también está registrando este partido en {device}. El marcador de este dispositivo es más completo, pero no está en el servidor: elige qué dispositivo continúa.",
+    "replacedBanner": "Se conservó el marcador de otro dispositivo para este partido: {name} lo registra en {device} desde las {time}.",
     "takeBackTitle": "¿Recuperar el registro?",
-    "takeBackBody": "Si este dispositivo registró más partido que {name}, su marcador se conserva y sustituye al otro. Si no, este dispositivo continúa desde el marcador del servidor y se descarta lo que no había enviado.",
+    "takeBackBody": "Este dispositivo continúa desde el marcador del servidor, y {name} deja de registrar.",
     "takeBackConfirm": "Recuperar el registro",
     "never": "nunca",
     "forbiddenTitle": "No puedes registrar este partido",
@@ -65,8 +67,6 @@
     "refreshFailed": "El registro es tuyo, pero no se pudieron cargar los últimos datos — comprueba la conexión",
     "takeBackNeedsConnection": "Recuperar el registro requiere conexión. Vuelve a conectarte e inténtalo de nuevo.",
     "takeOverFailed": "No se pudo tomar el control: otro dispositivo está registrando este partido.",
-    "keptHere": "Se conservó el marcador de este dispositivo: era el más completo. Estás registrando este partido.",
-    "keptServer": "Se conservó el marcador registrado en el otro dispositivo. Se descartó lo que este dispositivo no había enviado.",
     "notRecorded": "No registrado: otro dispositivo está registrando ahora este partido.",
     "screenReloaded": "El marcador de esta pantalla no estaba al día, así que no se registró nada. Se ha recargado: compruébalo y vuelve a marcar."
   },
@@ -74,11 +74,49 @@
     "signOutTitle": "Cambios aún no enviados",
     "signOutBody": "{count, plural, one {# cambio de este dispositivo no se ha enviado} other {# cambios de este dispositivo no se han enviado}}. Se quedan en este dispositivo y se enviarán cuando vuelvas a iniciar sesión.",
     "signOutConfirm": "Cerrar sesión de todos modos",
-    "clearBlocked": "Parte de estos datos aún no se ha enviado. Espera a que el indicador de sincronización muestre «Todo guardado».",
-    "resetBlocked": "La base de datos local aún tiene cambios sin enviar, así que no se restableció. Vuelve a conectarte y espera a que todo esté guardado.",
+    "clearBlocked": "Parte de estos datos está solo en este dispositivo: cambios sin enviar, un marcador por elegir o un marcador apartado. El indicador de sincronización dice cuáles.",
+    "resetBlocked": "La base de datos local aún tiene cambios sin enviar o marcadores apartados, así que no se restableció. Vuelve a conectarte y espera a que todo esté guardado.",
     "forceReset": "Eliminar los datos locales de todos modos",
     "forceResetTitle": "¿Eliminar los datos locales?",
-    "forceResetBody": "Los cambios registrados en este dispositivo que nunca se enviaron se perderán para siempre. Hazlo solo si no puedes esperar a que se guarden.",
-    "forceResetConfirm": "Eliminar los datos locales"
+    "forceResetBody": "Los cambios que nunca se enviaron y los marcadores apartados existen solo en este dispositivo: se perderán para siempre. Hazlo solo si no puedes esperar a que se guarden.",
+    "forceResetConfirm": "Eliminar los datos locales",
+    "clearSetAside": "Hay marcadores apartados que están solo en este dispositivo, así que la caché local no se puede eliminar. El indicador de sincronización permite guardar sus archivos."
+  },
+  "choice": {
+    "title": "Este partido se registró en dos dispositivos",
+    "body": "No se envía ni se elimina nada hasta que elijas.",
+    "toast": "Abre el partido para elegir el marcador que se conserva. Hasta entonces no se envía ni se elimina nada.",
+    "banner": "Este partido se registró en dos dispositivos. No se envía nada más hasta que elijas el marcador que se conserva.",
+    "open": "Elegir el marcador",
+    "thisDevice": "Este dispositivo",
+    "mostComplete": "El más completo",
+    "sets": "Sets",
+    "points": "Puntos",
+    "statistics": "Estadísticas",
+    "events": "Eventos",
+    "lastAction": "Última acción",
+    "mayHaveMore": "Este dispositivo puede tener aún acciones por enviar. Última recepción a las {time}.",
+    "incomplete": "El inicio del partido no se descargó aquí.",
+    "keep": "Conservar este marcador",
+    "later": "Decidir más tarde",
+    "back": "Volver",
+    "changed": "Un marcador cambió mientras tanto, así que no se conservó ninguno. Estos son los nuevos números.",
+    "needsConnection": "Para elegir hace falta conexión. Los dos marcadores se quedan donde están.",
+    "confirmTitle": "¿Conservar este marcador?",
+    "confirmBody": "El otro marcador sale del partido. Antes se aparta.",
+    "count": "{sets, plural, one {# set} other {# sets}}, {points, plural, one {# punto} other {# puntos}}, {statistics, plural, one {# estadística} other {# estadísticas}}, {events, plural, one {# evento} other {# eventos}}",
+    "willKeep": "Se conserva: {count}.",
+    "willSetAside": "Se aparta, solo en este dispositivo: {count}. El indicador de sincronización permite guardarlo en un archivo.",
+    "otherStops": "{name} deja de registrar en el otro dispositivo.",
+    "thenShowsServer": "Este dispositivo muestra después el marcador del servidor.",
+    "kept": "Marcador conservado",
+    "keptDetails": "El otro queda apartado en este dispositivo. El indicador de sincronización permite guardarlo en un archivo."
+  },
+  "setAside": {
+    "title": "Marcadores apartados, solo en este dispositivo",
+    "here": "Registrado en este dispositivo, apartado el {time}: {sets}",
+    "server": "Registrado en el otro dispositivo, apartado el {time}: {sets}",
+    "save": "Guardar el archivo",
+    "failed": "No se pudo guardar el archivo"
   }
 }

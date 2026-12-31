@@ -7,14 +7,17 @@
     "otherAccount": "Changes from another account are waiting on this device",
     "retry": "Retry",
     "matchLine": "{pending} waiting · {rejected} not saved",
-    "superseded": "Not uploaded: {name} took over scoring at {time}",
     "unknownScorer": "another scorer",
     "allSavedToast": "All your match data is saved to the server",
-    "noIssues": "Everything recorded on this device is on the server."
+    "noIssues": "Everything recorded on this device is on the server.",
+    "choice": "A score to choose: a match was scored on two devices",
+    "openChoice": "Choose the score",
+    "setAside": "Nothing left to send. A score that wasn't kept is on this device only"
   },
   "flag": {
     "pending": "Not uploaded yet",
-    "problem": "Some changes couldn't be saved"
+    "problem": "Some changes couldn't be saved",
+    "choice": "Two scores to choose from"
   },
   "errors": {
     "rls": "The server refused this change (no permission).",
@@ -27,7 +30,7 @@
     "too_many_attempts": "It couldn't be saved after repeated attempts.",
     "too_slow": "The connection is too slow to send the whole score. It stays on this device.",
     "not_stored": "The server didn't keep the score as it was sent. It stays on this device.",
-    "server_outdated": "The server isn't ready for this version of the app yet. The score stays on this device.",
+    "server_outdated": "The server isn't ready for this version. Both scores stay where they are.",
     "scorer_mismatch": "Another device took over scoring.",
     "unknown": "Unknown server error."
   },
@@ -47,17 +50,16 @@
   "claim": {
     "takenTitle": "Someone else is scoring this match",
     "takenBody": "{name} is scoring this match on {device} (last data received at {time}).",
-    "takenWarning": "If you take over, you continue from the score on the server. If both devices recorded this match, the more complete score is kept.",
+    "takenWarning": "If you take over, you continue from the score on the server.",
     "takeOver": "Take over scoring",
     "cancel": "Cancel",
     "offlineTitle": "Can't check who's scoring",
     "offlineBody": "You're offline, so the app can't check whether someone else is scoring this match. Score on this device?",
     "offlineConfirm": "Score on this device",
     "takenOverBanner": "Scoring was taken over by {name} on {device} at {time}.",
-    "replacedBanner": "{name} took scoring back on {device} at {time}. That score was more complete and replaced the one recorded here.",
-    "scoredTwiceBanner": "{name} is also scoring this match on {device}. This device's score goes further but isn't on the server: choose which device goes on.",
+    "replacedBanner": "Another device's score was kept for this match: {name} is scoring it on {device} since {time}.",
     "takeBackTitle": "Take scoring back?",
-    "takeBackBody": "If this device recorded more of the match than {name}, its score is kept and replaces the other one. Otherwise this device continues from the score on the server, and what it hadn't uploaded is discarded.",
+    "takeBackBody": "This device continues from the score on the server, and {name} stops scoring.",
     "takeBackConfirm": "Take scoring back",
     "never": "never",
     "forbiddenTitle": "You can't score this match",
@@ -65,8 +67,6 @@
     "refreshFailed": "Scoring is yours, but the latest data couldn't be loaded — check the connection",
     "takeBackNeedsConnection": "Taking scoring back needs a connection. Go back online and try again.",
     "takeOverFailed": "Couldn't take over scoring: another device is scoring this match.",
-    "keptHere": "This device's score was kept: it was the more complete one. You are scoring this match.",
-    "keptServer": "The score recorded on the other device was kept. What this device hadn't uploaded was discarded.",
     "notRecorded": "Not recorded: another device is now scoring this match.",
     "screenReloaded": "The score on this screen was out of date, so nothing was recorded. It has been reloaded: check it, then score again."
   },
@@ -74,11 +74,49 @@
     "signOutTitle": "Changes not uploaded yet",
     "signOutBody": "{count, plural, one {# change} other {# changes}} from this device haven't been uploaded. They stay on this device and upload when you sign back in.",
     "signOutConfirm": "Sign out anyway",
-    "clearBlocked": "Some of this data hasn't been uploaded yet. Wait until the sync badge shows “All saved”.",
-    "resetBlocked": "The local database still has changes that haven't been uploaded, so it wasn't reset. Go back online and wait until everything is saved.",
+    "clearBlocked": "Some of this data is only on this device: changes not uploaded yet, a score to choose or a score put aside. The sync badge says which.",
+    "resetBlocked": "The local database still has changes that haven't been uploaded or scores put aside, so it wasn't reset. Go back online and wait until everything is saved.",
     "forceReset": "Delete local data anyway",
     "forceResetTitle": "Delete the local data?",
-    "forceResetBody": "Changes recorded on this device that were never uploaded will be lost for good. Only do this if you can't wait for them to be saved.",
-    "forceResetConfirm": "Delete local data"
+    "forceResetBody": "Changes that were never uploaded and scores put aside exist only on this device: they will be lost for good. Only do this if you can't wait for them to be saved.",
+    "forceResetConfirm": "Delete local data",
+    "clearSetAside": "Scores put aside are on this device only, so the local cache can't be deleted. The sync badge can save their files."
+  },
+  "choice": {
+    "title": "This match was scored on two devices",
+    "body": "Nothing is sent or removed until you choose.",
+    "toast": "Open the match to choose the score to keep. Nothing is sent or removed until then.",
+    "banner": "This match was scored on two devices. Nothing more is sent until you choose the score to keep.",
+    "open": "Choose the score",
+    "thisDevice": "This device",
+    "mostComplete": "Most complete",
+    "sets": "Sets",
+    "points": "Points",
+    "statistics": "Statistics",
+    "events": "Events",
+    "lastAction": "Last action",
+    "mayHaveMore": "This device may still have actions to send. Last received at {time}.",
+    "incomplete": "The start of the match was not downloaded here.",
+    "keep": "Keep this score",
+    "later": "Decide later",
+    "back": "Back",
+    "changed": "A score changed in the meantime, so nothing was kept. Here are the new numbers.",
+    "needsConnection": "Choosing needs a connection. Both scores stay where they are.",
+    "confirmTitle": "Keep this score?",
+    "confirmBody": "The other score leaves the match. It is put aside first.",
+    "count": "{sets, plural, one {# set} other {# sets}}, {points, plural, one {# point} other {# points}}, {statistics, plural, one {# statistic} other {# statistics}}, {events, plural, one {# event} other {# events}}",
+    "willKeep": "Kept: {count}.",
+    "willSetAside": "Put aside, on this device only: {count}. The sync badge can save it as a file.",
+    "otherStops": "{name} stops scoring on the other device.",
+    "thenShowsServer": "This device then shows the score on the server.",
+    "kept": "Score kept",
+    "keptDetails": "The other one is put aside on this device. The sync badge can save it as a file."
+  },
+  "setAside": {
+    "title": "Scores put aside, on this device only",
+    "here": "Recorded on this device, put aside {time}: {sets}",
+    "server": "Recorded on the other device, put aside {time}: {sets}",
+    "save": "Save the file",
+    "failed": "The file couldn't be saved"
   }
 }

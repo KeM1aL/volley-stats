@@ -7,14 +7,17 @@
     "otherAccount": "Su questo dispositivo ci sono modifiche di un altro account in attesa",
     "retry": "Riprova",
     "matchLine": "{pending} in attesa · {rejected} non salvate",
-    "superseded": "Non inviato: {name} ha preso in carico il punteggio alle {time}",
     "unknownScorer": "un altro segnapunti",
     "allSavedToast": "Tutti i dati della partita sono salvati sul server",
-    "noIssues": "Tutto ciò che è stato registrato su questo dispositivo è sul server."
+    "noIssues": "Tutto ciò che è stato registrato su questo dispositivo è sul server.",
+    "choice": "Un punteggio da scegliere: una partita è stata segnata su due dispositivi",
+    "openChoice": "Scegli il punteggio",
+    "setAside": "Nient'altro da inviare. Un punteggio non mantenuto è solo su questo dispositivo"
   },
   "flag": {
     "pending": "Non ancora inviato",
-    "problem": "Alcune modifiche non sono state salvate"
+    "problem": "Alcune modifiche non sono state salvate",
+    "choice": "Due punteggi tra cui scegliere"
   },
   "errors": {
     "rls": "Il server ha rifiutato questa modifica (permessi insufficienti).",
@@ -27,7 +30,7 @@
     "too_many_attempts": "Impossibile salvare dopo vari tentativi.",
     "too_slow": "La connessione è troppo lenta per inviare tutto il punteggio. Resta su questo dispositivo.",
     "not_stored": "Il server non ha conservato il punteggio così come è stato inviato. Resta su questo dispositivo.",
-    "server_outdated": "Il server non è ancora pronto per questa versione dell'app. Il punteggio resta su questo dispositivo.",
+    "server_outdated": "Il server non è pronto per questa versione. I due punteggi restano dove sono.",
     "scorer_mismatch": "Un altro dispositivo ha preso in carico il punteggio.",
     "unknown": "Errore sconosciuto del server."
   },
@@ -47,17 +50,16 @@
   "claim": {
     "takenTitle": "Qualcun altro sta segnando questa partita",
     "takenBody": "{name} sta segnando questa partita su {device} (ultimi dati ricevuti alle {time}).",
-    "takenWarning": "Se prendi il controllo, continui dal punteggio sul server. Se entrambi i dispositivi hanno registrato questa partita, viene mantenuto il punteggio più completo.",
+    "takenWarning": "Se prendi il controllo, continui dal punteggio sul server.",
     "takeOver": "Prendi il controllo del punteggio",
     "cancel": "Annulla",
     "offlineTitle": "Impossibile verificare chi sta segnando",
     "offlineBody": "Sei offline, quindi l'app non può verificare se qualcun altro sta segnando questa partita. Segnare su questo dispositivo?",
     "offlineConfirm": "Segna su questo dispositivo",
     "takenOverBanner": "Il punteggio è stato preso in carico da {name} su {device} alle {time}.",
-    "replacedBanner": "{name} ha ripreso il controllo su {device} alle {time}. Quel punteggio era più completo e ha sostituito quello registrato qui.",
-    "scoredTwiceBanner": "Anche {name} sta segnando questa partita su {device}. Il punteggio di questo dispositivo è più completo ma non è sul server: scegli quale dispositivo continua.",
+    "replacedBanner": "Per questa partita è stato mantenuto il punteggio di un altro dispositivo: {name} la segna su {device} dalle {time}.",
     "takeBackTitle": "Riprendere il punteggio?",
-    "takeBackBody": "Se questo dispositivo ha registrato una parte più ampia della partita rispetto a {name}, il suo punteggio viene mantenuto e sostituisce l'altro. Altrimenti continua dal punteggio sul server e ciò che non aveva inviato viene eliminato.",
+    "takeBackBody": "Questo dispositivo continua dal punteggio sul server e {name} smette di segnare.",
     "takeBackConfirm": "Riprendi il punteggio",
     "never": "mai",
     "forbiddenTitle": "Non puoi segnare questa partita",
@@ -65,8 +67,6 @@
     "refreshFailed": "Il punteggio è tuo, ma non è stato possibile caricare gli ultimi dati — controlla la connessione",
     "takeBackNeedsConnection": "Per riprendere il punteggio serve una connessione. Torna online e riprova.",
     "takeOverFailed": "Impossibile prendere il controllo: un altro dispositivo sta segnando questa partita.",
-    "keptHere": "È stato mantenuto il punteggio di questo dispositivo: era il più completo. Stai segnando questa partita.",
-    "keptServer": "È stato mantenuto il punteggio registrato sull'altro dispositivo. Ciò che questo dispositivo non aveva inviato è stato eliminato.",
     "notRecorded": "Non registrato: ora un altro dispositivo sta segnando questa partita.",
     "screenReloaded": "Il punteggio su questa schermata non era aggiornato, quindi non è stato registrato nulla. È stato ricaricato: controllalo e segna di nuovo."
   },
@@ -74,11 +74,49 @@
     "signOutTitle": "Modifiche non ancora inviate",
     "signOutBody": "{count, plural, one {# modifica di questo dispositivo non è stata inviata} other {# modifiche di questo dispositivo non sono state inviate}}. Restano su questo dispositivo e verranno inviate quando accederai di nuovo.",
     "signOutConfirm": "Esci comunque",
-    "clearBlocked": "Alcuni di questi dati non sono ancora stati inviati. Attendi che l'indicatore di sincronizzazione mostri «Tutto salvato».",
-    "resetBlocked": "Il database locale contiene ancora modifiche non inviate, quindi non è stato reimpostato. Torna online e attendi che tutto sia salvato.",
+    "clearBlocked": "Alcuni di questi dati sono solo su questo dispositivo: modifiche non ancora inviate, un punteggio da scegliere o un punteggio messo da parte. L'indicatore di sincronizzazione dice quali.",
+    "resetBlocked": "Il database locale contiene ancora modifiche non inviate o punteggi messi da parte, quindi non è stato reimpostato. Torna online e attendi che tutto sia salvato.",
     "forceReset": "Elimina comunque i dati locali",
     "forceResetTitle": "Eliminare i dati locali?",
-    "forceResetBody": "Le modifiche registrate su questo dispositivo e mai inviate andranno perse per sempre. Fallo solo se non puoi aspettare che vengano salvate.",
-    "forceResetConfirm": "Elimina i dati locali"
+    "forceResetBody": "Le modifiche mai inviate e i punteggi messi da parte esistono solo su questo dispositivo: andranno persi per sempre. Fallo solo se non puoi aspettare che vengano salvati.",
+    "forceResetConfirm": "Elimina i dati locali",
+    "clearSetAside": "Alcuni punteggi messi da parte sono solo su questo dispositivo, quindi la cache locale non può essere eliminata. L'indicatore di sincronizzazione permette di salvarne i file."
+  },
+  "choice": {
+    "title": "Questa partita è stata segnata su due dispositivi",
+    "body": "Nulla viene inviato o eliminato finché non scegli.",
+    "toast": "Apri la partita per scegliere il punteggio da mantenere. Fino ad allora nulla viene inviato o eliminato.",
+    "banner": "Questa partita è stata segnata su due dispositivi. Non viene inviato altro finché non scegli il punteggio da mantenere.",
+    "open": "Scegli il punteggio",
+    "thisDevice": "Questo dispositivo",
+    "mostComplete": "Il più completo",
+    "sets": "Set",
+    "points": "Punti",
+    "statistics": "Statistiche",
+    "events": "Eventi",
+    "lastAction": "Ultima azione",
+    "mayHaveMore": "Questo dispositivo potrebbe avere ancora azioni da inviare. Ultima ricezione alle {time}.",
+    "incomplete": "L'inizio della partita non è stato scaricato qui.",
+    "keep": "Mantieni questo punteggio",
+    "later": "Decidi più tardi",
+    "back": "Indietro",
+    "changed": "Nel frattempo un punteggio è cambiato, quindi non ne è stato mantenuto nessuno. Ecco i nuovi numeri.",
+    "needsConnection": "Per scegliere serve una connessione. I due punteggi restano dove sono.",
+    "confirmTitle": "Mantenere questo punteggio?",
+    "confirmBody": "L'altro punteggio esce dalla partita. Prima viene messo da parte.",
+    "count": "{sets, plural, one {# set} other {# set}}, {points, plural, one {# punto} other {# punti}}, {statistics, plural, one {# statistica} other {# statistiche}}, {events, plural, one {# evento} other {# eventi}}",
+    "willKeep": "Mantenuto: {count}.",
+    "willSetAside": "Messo da parte, solo su questo dispositivo: {count}. L'indicatore di sincronizzazione permette di salvarlo in un file.",
+    "otherStops": "{name} smette di segnare sull'altro dispositivo.",
+    "thenShowsServer": "Questo dispositivo mostra poi il punteggio sul server.",
+    "kept": "Punteggio mantenuto",
+    "keptDetails": "L'altro è messo da parte su questo dispositivo. L'indicatore di sincronizzazione permette di salvarlo in un file."
+  },
+  "setAside": {
+    "title": "Punteggi messi da parte, solo su questo dispositivo",
+    "here": "Registrato su questo dispositivo, messo da parte il {time}: {sets}",
+    "server": "Registrato sull'altro dispositivo, messo da parte il {time}: {sets}",
+    "save": "Salva il file",
+    "failed": "Non è stato possibile salvare il file"
   }
 }

@@ -58,7 +58,9 @@ import { useLandscape } from "@/hooks/use-landscape";
 import { set } from "lodash";
 import { SyncBadge } from "@/components/sync/sync-badge";
 import { ScorerClaimDialog } from "@/components/sync/scorer-claim-dialog";
+import { ScoreChoiceDialog } from "@/components/sync/score-choice-dialog";
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
+import { TwoScoresBanner } from "@/components/sync/two-scores-banner";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { readMatchState } from "@/lib/matches/live-score-state";
 import { withLatePlayer } from "@/lib/matches/late-players";
@@ -75,6 +77,7 @@ import {
   type ClaimPrompt,
 } from "@/lib/rxdb/sync/claim-flow";
 import type { SyncManager } from "@/lib/rxdb/sync/manager";
+import type { Side } from "@/lib/rxdb/sync/match-record";
 import type { TrackedMatch } from "@/lib/rxdb/sync/tracked-matches";
 import { useRouteId } from "@/hooks/use-route-id";
 import { routes } from "@/lib/routes";
@@ -108,7 +111,7 @@ const initialMatchState: MatchState = {
 async function askToScore(syncManager: SyncManager, matchId: string): Promise<ClaimAnswer> {
   try {
     const result = await syncManager.claimMatch(matchId);
-    return result.claimed ? { kind: "claimed" } : { kind: "taken", holder: result.holder, personDecides: result.personDecides };
+    return result.claimed ? { kind: "claimed" } : { kind: "taken", holder: result.holder };
   } catch (error) {
     if (isClaimForbidden(error)) return { kind: "forbidden" };
     console.warn("Could not check who scores this match, continuing as offline:", error);
@@ -143,13 +146,21 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     matchState.match?.match_formats?.format
   );
 
+  const userId = useAuth().user?.id;
   // Scoring device (spec section 7): a prompt blocks scoring until answered; a lost claim makes the page read-only.
   const [claimPrompt, setClaimPrompt] = useState<ClaimPrompt | null>(null);
   const [claimBusy, setClaimBusy] = useState(false);
   const [tracked, setTracked] = useState<TrackedMatch | null>(null);
   const lost = tracked?.claim === "lost";
-  // Scored here and on another device: this one no longer takes scoring by itself, and goes on recording meanwhile.
-  const scoredTwice = tracked?.claim === "pending-force" ? tracked.lostTo : null;
+  // Scored here and on another device: this one goes on recording, and nothing is sent until a person chooses.
+  const twoScores = tracked?.claim === "two-scores" && tracked.userId === userId;
+  const [choosing, setChoosing] = useState(false);
+  // By itself once, each time the match gets there or is opened there; then from the banner.
+  const [wasTwoScores, setWasTwoScores] = useState(false);
+  if (twoScores !== wasTwoScores && tracked?.claim !== "settling") {
+    setWasTwoScores(twoScores);
+    setChoosing(twoScores);
+  }
   // Asked and read here once: the banner is on the page twice (desktop and mobile panels).
   const replaced = !!tracked?.replaced;
   useAskIfReplaced(matchId, lost && !replaced);
@@ -166,7 +177,6 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   useLeaveGuard({ active: guardActive, unsentCount });
   useKeepAwake(!!matchState.match && matchState.match.status !== "completed");
   // The home page and the offline screens offer the match again while it is in progress.
-  const userId = useAuth().user?.id;
   const matchStatus = matchState.match?.status;
   useEffect(() => {
     if (!userId || !matchStatus) return;
@@ -398,6 +408,10 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         return;
       }
       setClaimPrompt(null);
+      if (followUp === "two-scores") {
+        setChoosing(true);
+        return;
+      }
       if (followUp === "refresh-failed") {
         setRefreshFailed(true);
         toast({ variant: "destructive", title: tSync("claim.refreshFailed") });
@@ -413,6 +427,19 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       setClaimPrompt({ kind: "offline" });
     } finally {
       setClaimBusy(false);
+    }
+  };
+
+  /** The score choice ended: the match on this device is settled, and shown again if it changed (see `settled$`). */
+  const onChoiceOver = async (kept: Side | null) => {
+    setChoosing(false);
+    if (!db || !kept) return;
+    toast({ title: tSync("choice.kept"), description: tSync("choice.keptDetails") });
+    // Nobody scores the match whose score was kept: this device asks for it, as when it opens the match.
+    const [entry, match] = await Promise.all([db.syncManager.tracked.entry(matchId), db.matches.findOne(matchId).exec()]);
+    if (entry?.claim === null && match?.status !== "completed") {
+      const load = latestLoad.current;
+      await ensureScorerClaim(SERVER_CHECK_BUDGET_MS, () => latestLoad.current === load);
     }
   };
 
@@ -744,11 +771,16 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     return null;
   };
   // Doesn't keep this device from scoring: shown above everything else.
-  const scoredTwiceNotice = scoredTwice && !claimPrompt && !claimBusy && (
-    <TakenOverBanner holder={scoredTwice} state="scored-twice" onTakeBack={() => void takeScoring()} />
-  );
+  const twoScoresNotice = twoScores && <TwoScoresBanner onOpen={() => setChoosing(true)} />;
 
-  const claimDialog = (
+  const claimDialog = choosing && db ? (
+    <ScoreChoiceDialog
+      matchId={matchId}
+      manager={db.syncManager}
+      onLater={() => setChoosing(false)}
+      onOver={(kept) => void onChoiceOver(kept)}
+    />
+  ) : (
     <ScorerClaimDialog
       prompt={claimPrompt}
       busy={claimBusy}
@@ -760,7 +792,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   if (matchState.match.status === "completed") {
     return (
       <div className="space-y-1">
-        {scoredTwiceNotice}
+        {twoScoresNotice}
         {renderClaimNotice()}
         {claimDialog}
         <div className="w-full ml-auto">
@@ -970,7 +1002,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       </div>
 
       <LandscapeHint matchId={matchId} />
-      {scoredTwiceNotice}
+      {twoScoresNotice}
 
       {/* Row 2: Content - Responsive Layout */}
       <div className="flex-1 overflow-hidden">

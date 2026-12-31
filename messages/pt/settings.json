@@ -128,7 +128,8 @@
     "discardBody": "Estas alterações existem apenas neste dispositivo e serão eliminadas. O dispositivo passará a mostrar os jogos tal como estão no servidor.",
     "discardConfirm": "Descartá-las",
     "discardFailed": "Não foi possível descartar as alterações. Verifique a ligação e tente novamente.",
-    "discardOtherTab": "A aplicação está aberta noutro separador. Feche os outros separadores da aplicação e tente novamente."
+    "discardOtherTab": "A aplicação está aberta noutro separador. Feche os outros separadores da aplicação e tente novamente.",
+    "setAsideFirst": "As pontuações que pôs de lado ficam neste dispositivo, mas não poderá guardar os seus ficheiros depois de eliminar a conta. Guarde-os primeiro a partir do indicador de sincronização."
   },
   "privacyLink": "Política de privacidade"
 }

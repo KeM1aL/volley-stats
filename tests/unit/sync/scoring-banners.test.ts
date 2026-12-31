@@ -3,37 +3,49 @@ import path from "node:path";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
+import { TwoScoresBanner } from "@/components/sync/two-scores-banner";
 import { askUntilReplaced } from "@/hooks/use-ask-if-replaced";
 import { renderHtml } from "../helpers/render";
 
 vi.mock("@/lib/supabase/client", () => ({ supabase: {} }));
 
+const LOCALES = ["en", "fr", "es", "it", "pt"];
 const holder = { deviceId: "device-b", userId: "user-2", name: "Sam", deviceLabel: "iPad", claimedAt: null, lastActivityAt: null };
 type State = Parameters<typeof TakenOverBanner>[0]["state"];
 const banner = (state: State) => createElement(TakenOverBanner, { holder, state, onTakeBack: vi.fn() });
 const messages = async (locale: string) => (await import(`@/messages/${locale}/sync.json`)).default;
 
 describe("another device scores the match", () => {
-  it.each(["en", "fr", "es", "it", "pt"])("says who and on what, that a choice is needed, and offers to take over (%s)", async (locale) => {
+  it.each(LOCALES)("says who and on what, and offers to take over (%s)", async (locale) => {
     const sync = await messages(locale);
-    const html = renderHtml(banner("scored-twice"), { locale, messages: { sync } });
-    expect(html).toContain("Sam");
-    expect(html).toContain("iPad");
-    expect(html).not.toContain("scoredTwiceBanner");
-    expect(html).toContain(sync.claim.takeOver);
+    for (const state of ["taken-over", "replaced"] as const) {
+      const html = renderHtml(banner(state), { locale, messages: { sync } });
+      expect(html).toContain("Sam");
+      expect(html).toContain("iPad");
+      expect(html).toContain(sync.claim.takeOver);
+    }
   });
 
-  it("says something else for each state", () => {
-    const states = ["taken-over", "replaced", "scored-twice"] as const;
-    const texts = states.map((state) => renderHtml(banner(state)));
-    expect(new Set(texts).size).toBe(3);
+  it("says something else when the score made here was replaced", () => {
+    expect(renderHtml(banner("replaced"))).not.toBe(renderHtml(banner("taken-over")));
+  });
+});
+
+describe("the match is scored on two devices", () => {
+  it.each(LOCALES)("says that a choice is needed, and leads to it (%s)", async (locale) => {
+    const sync = await messages(locale);
+    const html = renderHtml(createElement(TwoScoresBanner, { onOpen: vi.fn() }), { locale, messages: { sync } });
+    expect(html).toContain('data-testid="two-scores-banner"');
+    expect(html).toContain('data-testid="two-scores-open"');
+    expect(html).toContain(sync.choice.open);
   });
 
   // The page can't be rendered here: this only says it hasn't lost what the tests of the sync count on.
   it("is told on the live page, which reads the claim of the person who opens the match", () => {
     const page = fs.readFileSync(path.resolve(__dirname, "../../../app/matches/live/page.tsx"), "utf8");
-    expect(page).toContain('tracked?.claim === "pending-force" ? tracked.lostTo : null');
-    expect(page.match(/\{scoredTwiceNotice\}/g), "in the finished match and in the live one").toHaveLength(2);
+    expect(page).toContain('tracked?.claim === "two-scores" && tracked.userId === userId');
+    expect(page.match(/\{twoScoresNotice\}/g), "in the finished match and in the live one").toHaveLength(2);
+    expect(page.match(/\{claimDialog\}/g), "in the finished match and in the live one").toHaveLength(2);
     expect(page).toContain("db.syncManager.claimOf(matchId");
     expect(page).toContain("const replaced = !!tracked?.replaced;");
     expect(page).toContain("useAskIfReplaced(matchId, lost && !replaced);");

@@ -25,7 +25,7 @@ export function useMatchUnsentCount(matchId: string, statuses: readonly PendingS
 }
 
 /**
- * Unsent (pending or rejected) changes in these tables, all matches; null until the first count is known.
+ * Unsent changes in these tables, whatever their status, all matches; null until the first count is known.
  * No tables: nothing can be unsent, 0 without querying.
  */
 export function useUnsentCountFor(tables: readonly MatchCollectionName[]): number | null {
@@ -37,15 +37,26 @@ export function useUnsentCountFor(tables: readonly MatchCollectionName[]): numbe
     const pending = localDb?.pendingChanges;
     if (!pending || none) return;
     const subscription = pending
-      .count$({ tables: key.split(",") as MatchCollectionName[], statuses: ["pending", "rejected"] })
+      .count$({ tables: key.split(",") as MatchCollectionName[] })
       .subscribe((count) => setState({ key, count }));
     return () => subscription.unsubscribe();
   }, [localDb, key, none]);
   return none ? 0 : countFor(state, key, null);
 }
 
+/** The scores put aside on this device, whichever account chose; null until known. Deleting the database deletes them. */
+export function useSetAsideCount(): number | null {
+  const { localDb } = useLocalDb();
+  const [count, setCount] = useState<number | null>(null);
+  useEffect(() => {
+    const subscription = localDb?.syncManager.setAside.list$().subscribe((scores) => setCount(scores.length));
+    return () => subscription?.unsubscribe();
+  }, [localDb]);
+  return count;
+}
+
 export interface UnsentBreakdown {
-  /** Still waiting to upload. */
+  /** Still waiting: to upload, or for a person to choose a score. */
   pending: number;
   /** Refused by the server: they will never upload (SyncManager.discardRejected drops them). */
   rejected: number;
@@ -65,7 +76,7 @@ export function useUnsentBreakdownFor(tables: readonly MatchCollectionName[]): U
     if (!pending || none) return;
     const keyTables = key.split(",") as MatchCollectionName[];
     const subscription = combineLatest([
-      pending.count$({ tables: keyTables, statuses: ["pending"] }),
+      pending.count$({ tables: keyTables, statuses: ["pending", "superseded"] }),
       pending.count$({ tables: keyTables, statuses: ["rejected"] }),
     ]).subscribe(([pendingCount, rejectedCount]) => setState({ key, value: { pending: pendingCount, rejected: rejectedCount } }));
     return () => subscription.unsubscribe();

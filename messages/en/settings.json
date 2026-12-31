@@ -128,7 +128,8 @@
     "discardBody": "These changes exist only on this device and will be dropped. This device will then show the matches as they are on the server.",
     "discardConfirm": "Discard them",
     "discardFailed": "The changes could not be discarded. Check your connection and try again.",
-    "discardOtherTab": "The app is open in another tab. Close the app's other tabs, then try again."
+    "discardOtherTab": "The app is open in another tab. Close the app's other tabs, then try again.",
+    "setAsideFirst": "Scores you put aside stay on this device, but you can't save their files once the account is deleted. Save them first from the sync badge."
   },
   "privacyLink": "Privacy policy"
 }

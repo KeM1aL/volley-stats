@@ -14,7 +14,7 @@ export const SyncStatusContext = createContext<SyncStatus | null>(null);
 
 /**
  * Computes the sync status of this device once for the whole tree (the badges and flags read it
- * through `useSyncStatus`) and mirrors the unsent count into the reset guard's hint.
+ * through `useSyncStatus`) and mirrors what is only here into the reset guard's hint.
  */
 export function SyncStatusProvider({ children }: { children: React.ReactNode }) {
   const { localDb } = useLocalDb();
@@ -26,10 +26,10 @@ export function SyncStatusProvider({ children }: { children: React.ReactNode }) 
 
   useEffect(() => {
     if (!manager) return;
-    const subscription = combineLatest([manager.pendingChanges.all$(), manager.tracked.get$()]).subscribe(
-      ([entries, tracked]) => {
-        const next = deriveSyncStatus({ entries, tracked, userId, online: isOnline });
-        writeUnsentHint(next.pendingCount + next.rejectedCount + next.otherAccountCount);
+    const subscription = combineLatest([manager.pendingChanges.all$(), manager.tracked.get$(), manager.setAside.list$()]).subscribe(
+      ([entries, tracked, setAside]) => {
+        const next = deriveSyncStatus({ entries, tracked, setAside, userId, online: isOnline });
+        writeUnsentHint(next.onlyHereCount);
         setComputed({ manager, status: next });
       }
     );

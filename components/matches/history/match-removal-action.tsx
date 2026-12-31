@@ -37,7 +37,7 @@ export function MatchRemovalAction({ match, onDone }: MatchRemovalActionProps) {
   const { toast } = useToast();
   const matchApi = useMatchApi();
   const { localDb } = useLocalDb();
-  const unsent = useMatchUnsentCount(match.id, ["pending", "rejected"]);
+  const unsent = useMatchUnsentCount(match.id, ["pending", "rejected", "superseded"]);
   const [open, setOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   // Set when a delete is refused because the match started elsewhere: the row offers Archive from then on.

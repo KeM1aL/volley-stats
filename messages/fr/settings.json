@@ -128,7 +128,8 @@
     "discardBody": "Ces modifications n'existent que sur cet appareil et seront supprimées. L'appareil affichera ensuite les matchs tels qu'ils sont sur le serveur.",
     "discardConfirm": "Les abandonner",
     "discardFailed": "Les modifications n'ont pas pu être abandonnées. Vérifiez votre connexion et réessayez.",
-    "discardOtherTab": "L'application est ouverte dans un autre onglet. Fermez les autres onglets de l'application, puis réessayez."
+    "discardOtherTab": "L'application est ouverte dans un autre onglet. Fermez les autres onglets de l'application, puis réessayez.",
+    "setAsideFirst": "Les scores que vous avez mis de côté restent sur cet appareil, mais leurs fichiers ne pourront plus être enregistrés une fois le compte supprimé. Enregistrez-les d'abord depuis l'indicateur de synchronisation."
   },
   "privacyLink": "Politique de confidentialité"
 }

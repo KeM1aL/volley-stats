@@ -128,7 +128,8 @@
     "discardBody": "Estos cambios solo están en este dispositivo y se eliminarán. Después, el dispositivo mostrará los partidos tal como están en el servidor.",
     "discardConfirm": "Descartarlos",
     "discardFailed": "No se pudieron descartar los cambios. Comprueba tu conexión e inténtalo de nuevo.",
-    "discardOtherTab": "La aplicación está abierta en otra pestaña. Cierra las demás pestañas de la aplicación e inténtalo de nuevo."
+    "discardOtherTab": "La aplicación está abierta en otra pestaña. Cierra las demás pestañas de la aplicación e inténtalo de nuevo.",
+    "setAsideFirst": "Los marcadores que apartaste se quedan en este dispositivo, pero no podrás guardar sus archivos una vez eliminada la cuenta. Guárdalos antes desde el indicador de sincronización."
   },
   "privacyLink": "Política de privacidad"
 }

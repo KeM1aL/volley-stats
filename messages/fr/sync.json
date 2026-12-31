@@ -7,14 +7,17 @@
     "otherAccount": "Des modifications d'un autre compte attendent sur cet appareil",
     "retry": "Réessayer",
     "matchLine": "{pending} en attente · {rejected} non enregistrées",
-    "superseded": "Non envoyé : {name} a repris la saisie à {time}",
     "unknownScorer": "un autre marqueur",
     "allSavedToast": "Toutes vos données de match sont enregistrées sur le serveur",
-    "noIssues": "Tout ce qui a été saisi sur cet appareil est sur le serveur."
+    "noIssues": "Tout ce qui a été saisi sur cet appareil est sur le serveur.",
+    "choice": "Un score à choisir : un match a été saisi sur deux appareils",
+    "openChoice": "Choisir le score",
+    "setAside": "Rien d'autre à envoyer. Un score non gardé n'est que sur cet appareil"
   },
   "flag": {
     "pending": "Pas encore envoyé",
-    "problem": "Certaines modifications n'ont pas pu être enregistrées"
+    "problem": "Certaines modifications n'ont pas pu être enregistrées",
+    "choice": "Deux scores, un choix à faire"
   },
   "errors": {
     "rls": "Le serveur a refusé cette modification (droits insuffisants).",
@@ -27,7 +30,7 @@
     "too_many_attempts": "Impossible d'enregistrer après plusieurs tentatives.",
     "too_slow": "La connexion est trop lente pour envoyer tout le score. Il reste sur cet appareil.",
     "not_stored": "Le serveur n'a pas gardé le score tel qu'il a été envoyé. Il reste sur cet appareil.",
-    "server_outdated": "Le serveur n'est pas encore prêt pour cette version de l'application. Le score reste sur cet appareil.",
+    "server_outdated": "Le serveur n'est pas prêt pour cette version. Les deux scores restent où ils sont.",
     "scorer_mismatch": "Un autre appareil a repris la saisie.",
     "unknown": "Erreur inconnue du serveur."
   },
@@ -47,17 +50,16 @@
   "claim": {
     "takenTitle": "Quelqu'un d'autre saisit ce match",
     "takenBody": "{name} saisit ce match sur {device} (dernières données reçues à {time}).",
-    "takenWarning": "Si vous reprenez la saisie, vous continuez à partir du score du serveur. Si les deux appareils ont saisi ce match, le score le plus complet est gardé.",
+    "takenWarning": "Si vous reprenez la saisie, vous continuez à partir du score du serveur.",
     "takeOver": "Reprendre la saisie",
     "cancel": "Annuler",
     "offlineTitle": "Impossible de vérifier qui saisit",
     "offlineBody": "Vous êtes hors ligne : l'application ne peut pas vérifier si quelqu'un d'autre saisit ce match. Saisir sur cet appareil ?",
     "offlineConfirm": "Saisir sur cet appareil",
     "takenOverBanner": "La saisie a été reprise par {name} sur {device} à {time}.",
-    "replacedBanner": "{name} a repris la saisie sur {device} à {time}. Ce score était plus complet et a remplacé celui saisi ici.",
-    "scoredTwiceBanner": "{name} saisit aussi ce match sur {device}. Le score de cet appareil est plus complet mais n'est pas sur le serveur : choisissez l'appareil qui continue.",
+    "replacedBanner": "Le score d'un autre appareil a été gardé pour ce match : {name} le saisit sur {device} depuis {time}.",
     "takeBackTitle": "Reprendre la saisie ?",
-    "takeBackBody": "Si cet appareil a saisi une plus grande partie du match que {name}, son score est gardé et remplace l'autre. Sinon, cet appareil continue à partir du score du serveur, et ce qu'il n'avait pas envoyé est supprimé.",
+    "takeBackBody": "Cet appareil continue à partir du score du serveur, et {name} ne saisit plus.",
     "takeBackConfirm": "Reprendre la saisie",
     "never": "jamais",
     "forbiddenTitle": "Vous ne pouvez pas saisir ce match",
@@ -65,8 +67,6 @@
     "refreshFailed": "La saisie est à vous, mais les dernières données n'ont pas pu être chargées — vérifiez la connexion",
     "takeBackNeedsConnection": "Reprendre la saisie nécessite une connexion. Reconnectez-vous et réessayez.",
     "takeOverFailed": "Impossible de reprendre la saisie : un autre appareil saisit ce match.",
-    "keptHere": "Le score de cet appareil a été gardé : c'était le plus complet. Vous saisissez ce match.",
-    "keptServer": "Le score saisi sur l'autre appareil a été gardé. Ce que cet appareil n'avait pas envoyé a été supprimé.",
     "notRecorded": "Non enregistré : un autre appareil saisit maintenant ce match.",
     "screenReloaded": "Le score affiché n'était plus à jour : rien n'a été enregistré. Il a été rechargé, vérifiez-le puis recommencez."
   },
@@ -74,11 +74,49 @@
     "signOutTitle": "Modifications pas encore envoyées",
     "signOutBody": "{count, plural, one {# modification de cet appareil n'a pas été envoyée} other {# modifications de cet appareil n'ont pas été envoyées}}. Elles restent sur cet appareil et seront envoyées quand vous vous reconnecterez.",
     "signOutConfirm": "Se déconnecter quand même",
-    "clearBlocked": "Une partie de ces données n'a pas encore été envoyée. Attendez que l'indicateur de synchronisation affiche « Tout est enregistré ».",
-    "resetBlocked": "La base locale contient encore des modifications non envoyées : elle n'a pas été réinitialisée. Reconnectez-vous et attendez que tout soit enregistré.",
+    "clearBlocked": "Une partie de ces données n'est que sur cet appareil : modifications pas encore envoyées, score à choisir ou score mis de côté. L'indicateur de synchronisation dit lesquelles.",
+    "resetBlocked": "La base locale contient encore des modifications non envoyées ou des scores mis de côté : elle n'a pas été réinitialisée. Reconnectez-vous et attendez que tout soit enregistré.",
     "forceReset": "Supprimer quand même les données locales",
     "forceResetTitle": "Supprimer les données locales ?",
-    "forceResetBody": "Les modifications enregistrées sur cet appareil et jamais envoyées seront définitivement perdues. Ne le fais que si tu ne peux pas attendre qu'elles soient enregistrées.",
-    "forceResetConfirm": "Supprimer les données locales"
+    "forceResetBody": "Les modifications jamais envoyées et les scores mis de côté n'existent que sur cet appareil : ils seront définitivement perdus. Ne le faites que si vous ne pouvez pas attendre qu'ils soient enregistrés.",
+    "forceResetConfirm": "Supprimer les données locales",
+    "clearSetAside": "Des scores mis de côté ne sont que sur cet appareil : le cache local ne peut pas être supprimé. L'indicateur de synchronisation permet d'enregistrer leurs fichiers."
+  },
+  "choice": {
+    "title": "Ce match a été saisi sur deux appareils",
+    "body": "Rien n'est envoyé ni supprimé tant que vous n'avez pas choisi.",
+    "toast": "Ouvrez le match pour choisir le score à garder. Rien n'est envoyé ni supprimé d'ici là.",
+    "banner": "Ce match a été saisi sur deux appareils. Plus rien n'est envoyé tant que vous n'avez pas choisi le score à garder.",
+    "open": "Choisir le score",
+    "thisDevice": "Cet appareil",
+    "mostComplete": "Le plus complet",
+    "sets": "Sets",
+    "points": "Points",
+    "statistics": "Statistiques",
+    "events": "Événements",
+    "lastAction": "Dernière action",
+    "mayHaveMore": "Cet appareil a peut-être encore des actions à envoyer. Dernière réception à {time}.",
+    "incomplete": "Le début du match n'a pas été téléchargé ici.",
+    "keep": "Garder ce score",
+    "later": "Décider plus tard",
+    "back": "Retour",
+    "changed": "Un score a changé entre-temps : rien n'a été gardé. Voici les nouveaux chiffres.",
+    "needsConnection": "Choisir nécessite une connexion. Les deux scores restent où ils sont.",
+    "confirmTitle": "Garder ce score ?",
+    "confirmBody": "L'autre score quitte le match. Il est d'abord mis de côté.",
+    "count": "{sets, plural, one {# set} other {# sets}}, {points, plural, one {# point} other {# points}}, {statistics, plural, one {# statistique} other {# statistiques}}, {events, plural, one {# événement} other {# événements}}",
+    "willKeep": "Gardé : {count}.",
+    "willSetAside": "Mis de côté, sur cet appareil seulement : {count}. L'indicateur de synchronisation permet de l'enregistrer dans un fichier.",
+    "otherStops": "{name} ne saisit plus sur l'autre appareil.",
+    "thenShowsServer": "Cet appareil affiche ensuite le score du serveur.",
+    "kept": "Score gardé",
+    "keptDetails": "L'autre est mis de côté sur cet appareil. L'indicateur de synchronisation permet de l'enregistrer dans un fichier."
+  },
+  "setAside": {
+    "title": "Scores mis de côté, sur cet appareil seulement",
+    "here": "Saisi sur cet appareil, mis de côté le {time} : {sets}",
+    "server": "Saisi sur l'autre appareil, mis de côté le {time} : {sets}",
+    "save": "Enregistrer le fichier",
+    "failed": "Le fichier n'a pas pu être enregistré"
   }
 }
