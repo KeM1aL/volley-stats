@@ -1,6 +1,7 @@
 {
   "title": "Relatório da partida",
   "inProgress": "Em andamento",
+  "interrupted": "Interrompido",
   "noData": "Nenhum rali foi registrado ainda.",
   "page": "Página {page} / {total}",
   "unknownPlayer": "Jogador desconhecido",

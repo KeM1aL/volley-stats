@@ -286,6 +286,21 @@
         "archived": "Este jogo está arquivado. Restaure-o a partir da lista de jogos para o marcar.",
         "unknown": "Verifique a ligação e abra-o novamente."
       }
+    },
+    "close": {
+      "button": "Parar o jogo",
+      "title": "Parar o jogo?",
+      "currentSet": "Set {number} em curso: {home} – {away}",
+      "finishedSets": "Os sets terminados continuam ganhos.",
+      "unfinishedSet": "Ninguém ganha o set em curso; os seus pontos são mantidos.",
+      "statistics": "O jogo conta nas estatísticas dos jogadores, mas nem como vitória nem como derrota.",
+      "resumeLater": "Pode retomá-lo mais tarde.",
+      "failed": "Não foi possível parar o jogo. Tente novamente."
+    },
+    "interrupted": {
+      "description": "O jogo parou antes de uma equipa o ganhar. Não conta nem como vitória nem como derrota.",
+      "resume": "Retomar o jogo",
+      "failed": "Não foi possível retomar o jogo. Tente novamente."
     }
   },
   "stats": {
