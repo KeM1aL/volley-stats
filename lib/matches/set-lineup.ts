@@ -1,4 +1,5 @@
 import { PlayerPosition, PlayerRole } from "@/lib/enums";
+import type { Set } from "@/lib/types";
 
 /** Roles a player on court can have (the role select's options): every PlayerRole except LIBERO. */
 export const FIELD_ROLES: readonly PlayerRole[] = [
@@ -112,7 +113,9 @@ export function toPlayerRoles(
   return result;
 }
 
+/** The positions of each format, in rotation order. */
 const POSITIONS_BY_FORMAT: Record<string, PlayerPosition[]> = {
+  "2x2": [PlayerPosition.P1, PlayerPosition.P2],
   "3x3": [PlayerPosition.P1, PlayerPosition.P2, PlayerPosition.P3],
   "4x4": [PlayerPosition.P1, PlayerPosition.P2, PlayerPosition.P3, PlayerPosition.P4],
   "6x6": [
@@ -128,4 +131,69 @@ const POSITIONS_BY_FORMAT: Record<string, PlayerPosition[]> = {
 /** The positions that exist in a format ("2x2" → P1, P2; "3x3" → P1–P3; "4x4" → P1–P4; "6x6" → P1–P6). */
 export function existingPositions(format: string | undefined): PlayerPosition[] {
   return [...(POSITIONS_BY_FORMAT[format ?? ""] ?? [PlayerPosition.P1, PlayerPosition.P2])];
+}
+
+/** The players after one rotation in the match direction: P1 gets the player of P2, P2 the one of P3, …, and
+ *  the last position the one of P1. An empty position rotates too. Unchanged for an unknown format. */
+export function rotatePositions(
+  positions: SetLineup["positions"],
+  format: string | undefined
+): SetLineup["positions"] {
+  const order = POSITIONS_BY_FORMAT[format ?? ""] ?? [];
+  const next = { ...positions };
+  order.forEach((position, index) => {
+    next[position] = positions[order[(index + 1) % order.length]];
+  });
+  return next;
+}
+
+/** The lineup after one rotation: the roles follow their players, the libero (off court) stays. */
+export function rotateLineup(lineup: SetLineup, format: string | undefined): SetLineup {
+  return { ...lineup, positions: rotatePositions(lineup.positions, format) };
+}
+
+/** Who can play: the ids of the players available for the match. */
+type AvailablePlayers = { has(playerId: string): boolean };
+
+/** The lineup without the players who are not available: their position is empty, or there is no libero. */
+function onlyAvailable(lineup: SetLineup, available: AvailablePlayers): SetLineup {
+  const missing = Object.values(lineup.positions).filter((playerId) => playerId && !available.has(playerId));
+  return {
+    ...missing.reduce(withoutPlayer, lineup),
+    liberoId: lineup.liberoId && available.has(lineup.liberoId) ? lineup.liberoId : null,
+  };
+}
+
+/** The lineup a set started with: its players on the existing positions, their roles and the libero. */
+export function lineupFromSet(
+  set: Pick<Set, "first_lineup" | "player_roles">,
+  available: AvailablePlayers,
+  existing: readonly PlayerPosition[]
+): SetLineup {
+  const lineup = existing.reduce((onCourt, position) => {
+    const playerId = set.first_lineup[position];
+    return playerId ? placePlayer(onCourt, position, playerId, set.player_roles[playerId]) : onCourt;
+  }, emptyLineup);
+  const liberoId = Object.keys(set.player_roles).find(
+    (playerId) => set.player_roles[playerId] === PlayerRole.LIBERO
+  );
+  return onlyAvailable(setLibero(lineup, liberoId ?? null), available);
+}
+
+/** The lineup the scorer changed on the setup screen of the set that follows `previousSetId` (null: the first set). */
+export interface LineupDraft {
+  previousSetId: string | null;
+  lineup: SetLineup;
+}
+
+/** The lineup of the setup screen: what the scorer changed for this set, else the one the previous set
+ *  started with, else an empty one. */
+export function setupLineup(
+  draft: LineupDraft | null,
+  previousSet: Pick<Set, "id" | "first_lineup" | "player_roles"> | null,
+  available: AvailablePlayers,
+  existing: readonly PlayerPosition[]
+): SetLineup {
+  if (draft && draft.previousSetId === (previousSet?.id ?? null)) return onlyAvailable(draft.lineup, available);
+  return previousSet ? lineupFromSet(previousSet, available, existing) : emptyLineup;
 }

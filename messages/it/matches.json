@@ -394,6 +394,7 @@
     "noActiveSet": "Nessun set attivo",
     "rotate": "Ruota",
     "rotateCourt": "Ruota Campo",
+    "rotatePlayers": "Ruota Giocatori",
     "courtPosition": "Posizione in Campo",
     "net": "Rete",
     "netPositions": {

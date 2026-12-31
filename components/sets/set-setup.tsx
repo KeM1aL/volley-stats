@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, Users } from "lucide-react";
 import { useLocalDb } from "@/components/providers/local-database-provider";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -19,12 +19,12 @@ import { Match, TeamMember, Set, Team } from "@/lib/types";
 import {
   FIELD_ROLES,
   SetLineup,
-  emptyLineup,
   emptyPositions,
   existingPositions,
   placePlayer,
   positionsMissingRole,
   roleAt,
+  rotateLineup,
   setLibero,
   setRole,
   toPlayerRoles,
@@ -45,6 +45,12 @@ type SetSetupProps = {
   homeTeam: Team;
   awayTeam: Team;
   setNumber: number;
+  lineup: SetLineup;
+  /** Changes the lineup from what it is when the change applies, not from the one displayed. */
+  onLineupChange: (change: (lineup: SetLineup) => SetLineup) => void;
+  /** The team chosen to serve first, or null. Only asked at the first and the deciding set. */
+  servingTeamId: string | null;
+  onServingTeamChange: (teamId: string) => void;
   onComplete: (set: Set) => Promise<void>;
   onAddLatePlayer?: () => Promise<TeamMember | null>;
   /** Undoes the last action, usually the point that ended the previous set. Absent when there is nothing to undo. */
@@ -59,6 +65,10 @@ export function SetSetup({
   homeTeam,
   awayTeam,
   setNumber,
+  lineup,
+  onLineupChange,
+  servingTeamId,
+  onServingTeamChange,
   onComplete,
   onAddLatePlayer,
   onUndo,
@@ -69,8 +79,6 @@ export function SetSetup({
   const tc = useTranslations("common");
   const [selectedPosition, setSelectedPosition] =
     useState<PlayerPosition | null>(null);
-  const [serverTeamId, setServerTeamId] = useState<string | null>(null);
-  const [lineup, setLineup] = useState<SetLineup>(emptyLineup);
   const [isLoading, setIsLoading] = useState(false);
 
   // Same number as in ScorePointCommand, which plays this set to point_final_set.
@@ -100,10 +108,11 @@ export function SetSetup({
 
   const handleSelectPlayer = (player: TeamMember) => {
     if (!selectedPosition) return;
-    // Picking the player already here again must not reset a role chosen by hand
-    if (lineup.positions[selectedPosition] === player.id) return;
-    setLineup((prev) =>
-      placePlayer(prev, selectedPosition, player.id, player.position)
+    onLineupChange((prev) =>
+      // Picking the player already here again must not reset a role chosen by hand
+      prev.positions[selectedPosition] === player.id
+        ? prev
+        : placePlayer(prev, selectedPosition, player.id, player.position)
     );
   };
 
@@ -131,7 +140,7 @@ export function SetSetup({
       });
       return;
     }
-    if (asksServingTeam && !serverTeamId) {
+    if (asksServingTeam && !servingTeamId) {
       toast({
         variant: "destructive",
         title: tc("errors.generalError"),
@@ -140,7 +149,7 @@ export function SetSetup({
       setIsLoading(false);
       return;
     }
-    let setServerTeamId = serverTeamId;
+    let setServerTeamId = servingTeamId;
     if (!setServerTeamId) {
       if (sets[sets.length - 1].first_server_team_id === homeTeam.id) {
         setServerTeamId = awayTeam.id;
@@ -201,9 +210,7 @@ export function SetSetup({
             <div className="grid grid-cols-1 gap-4">
               <div>
                 <Label>{t("sets.selectServingTeam")}</Label>
-                <Select
-                  onValueChange={(value) => setServerTeamId(value as string)}
-                >
+                <Select value={servingTeamId ?? ""} onValueChange={onServingTeamChange}>
                   <SelectTrigger data-testid="serving-team-select">
                     <SelectValue placeholder={t("sets.selectServingTeam")} />
                   </SelectTrigger>
@@ -225,6 +232,17 @@ export function SetSetup({
                   matchFormat={match.match_formats!}
                   onSelect={handleSelectPosition}
                 />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="lg"
+                  className="mt-2 w-full"
+                  data-testid="rotate-players-btn"
+                  onClick={() => onLineupChange((prev) => rotateLineup(prev, match.match_formats?.format))}
+                >
+                  <Users />
+                  {t("court.rotatePlayers")}
+                </Button>
             </div>
 
             {selectedPosition && (
@@ -263,7 +281,7 @@ export function SetSetup({
                         value={selectedRole ?? ""}
                         onValueChange={(value: PlayerRole) => {
                           if (selectedPosition)
-                            setLineup((prev) => setRole(prev, selectedPosition, value));
+                            onLineupChange((prev) => setRole(prev, selectedPosition, value));
                         }}
                       >
                         <SelectTrigger
@@ -295,7 +313,7 @@ export function SetSetup({
                   <Select
                     value={lineup.liberoId ?? ""}
                     onValueChange={(value) =>
-                      setLineup((prev) =>
+                      onLineupChange((prev) =>
                         setLibero(prev, value === NO_LIBERO ? null : value)
                       )
                     }

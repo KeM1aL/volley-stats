@@ -132,7 +132,7 @@ Expected failure: `07` "delete E2E team (cleanup)" is marked `test.fail` because
 
 Helpers in `tests/helpers/`:
 - `match-setup.ts` — `createAndStartMatch()` creates a match and opens its live page
-- `court.ts` — `setupCourtPositions()` fills the set lineup
+- `court.ts` — `setupCourtPositions()` fills the set lineup, `startPrefilledSet()` starts a later set with the lineup already in place
 - `network.ts` — `goOffline()`, `goOnline()`, `blockSupabase()`
 
 Use `04-live-offline.spec.ts` as the template for offline scenarios.

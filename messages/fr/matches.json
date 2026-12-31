@@ -394,6 +394,7 @@
     "noActiveSet": "Aucun set actif",
     "rotate": "Tourner",
     "rotateCourt": "Tourner le terrain",
+    "rotatePlayers": "Faire tourner les joueurs",
     "courtPosition": "Position sur le Terrain",
     "net": "Filet",
     "netPositions": {

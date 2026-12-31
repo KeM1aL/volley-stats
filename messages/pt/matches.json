@@ -394,6 +394,7 @@
     "noActiveSet": "Nenhum jogo ativo",
     "rotate": "Girar",
     "rotateCourt": "Girar Quadra",
+    "rotatePlayers": "Rodar Jogadores",
     "courtPosition": "Posição em Campo",
     "net": "Rede",
     "netPositions": {

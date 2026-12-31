@@ -7,11 +7,15 @@ import {
   emptyLineup,
   emptyPositions,
   existingPositions,
+  lineupFromSet,
   placePlayer,
   positionsMissingRole,
   roleAt,
+  rotateLineup,
+  rotatePositions,
   setLibero,
   setRole,
+  setupLineup,
   toPlayerRoles,
 } from "@/lib/matches/set-lineup";
 
@@ -164,6 +168,116 @@ describe("set lineup", () => {
       expect(existingPositions("3x3")).toEqual([P1, P2, P3]);
       expect(existingPositions("4x4")).toEqual([P1, P2, P3, P4]);
       expect(existingPositions("6x6")).toEqual(ALL);
+    });
+  });
+
+  describe("rotatePositions", () => {
+    it.each([
+      { format: "2x2", before: ["a", "b"], after: ["b", "a"] },
+      { format: "3x3", before: ["a", "b", "c"], after: ["b", "c", "a"] },
+      { format: "4x4", before: ["a", "b", "c", "d"], after: ["b", "c", "d", "a"] },
+      { format: "6x6", before: ["a", "b", "c", "d", "e", "f"], after: ["b", "c", "d", "e", "f", "a"] },
+    ])("gives each position the player of the next one in $format", ({ format, before, after }) => {
+      const at = (players: string[]) => Object.fromEntries(players.map((player, index) => [ALL[index], player]));
+      expect(rotatePositions(at(before), format)).toEqual(at(after));
+    });
+
+    it("changes nothing in an unknown format", () => {
+      expect(rotatePositions({ p1: "a", p2: "b" }, "5x5")).toEqual({ p1: "a", p2: "b" });
+      expect(rotatePositions({ p1: "a", p2: "b" }, undefined)).toEqual({ p1: "a", p2: "b" });
+    });
+  });
+
+  describe("rotateLineup", () => {
+    let lineup = placePlayer(emptyLineup, P1, "a", "setter");
+    lineup = placePlayer(lineup, P2, "b", "opposite");
+    lineup = placePlayer(lineup, P4, "d", "libero");
+    lineup = setLibero(lineup, "lib");
+
+    it("moves the players with their roles and the empty positions, not the libero", () => {
+      const rotated = rotateLineup(lineup, "6x6");
+      expect(rotated.positions).toEqual({ p1: "b", p3: "d", p6: "a" });
+      expect(roleAt(rotated, P1)).toBe(PlayerRole.OPPOSITE);
+      expect(roleAt(rotated, P6)).toBe(PlayerRole.SETTER);
+      expect(emptyPositions(rotated, ALL)).toEqual([P2, P4, P5]);
+      expect(positionsMissingRole(rotated, ALL)).toEqual([P3]);
+      expect(rotated.liberoId).toBe("lib");
+    });
+
+    it("comes back to the same lineup after a full turn", () => {
+      let rotated = lineup;
+      for (let turn = 1; turn <= 6; turn++) {
+        rotated = rotateLineup(rotated, "6x6");
+        if (turn < 6) expect(rotated).not.toEqual(lineup);
+      }
+      expect(rotated).toEqual(lineup);
+    });
+  });
+
+  describe("the lineup of the next set", () => {
+    const starters = { p1: "a", p2: "b", p3: "c", p4: "d", p5: "e", p6: "f" };
+    const previousSet = {
+      id: "set-1",
+      first_lineup: starters,
+      // Two rotations and a substitution later
+      current_lineup: { p1: "c", p2: "d", p3: "sub", p4: "f", p5: "a", p6: "b" },
+      player_roles: {
+        a: PlayerRole.SETTER,
+        b: PlayerRole.OUTSIDE_HITTER,
+        c: PlayerRole.MIDDLE_HITTER,
+        d: PlayerRole.OPPOSITE,
+        e: PlayerRole.OUTSIDE_HITTER,
+        f: PlayerRole.MIDDLE_HITTER,
+        lib: PlayerRole.LIBERO,
+      },
+    };
+    const everyone = new Set(["a", "b", "c", "d", "e", "f", "lib", "sub"]);
+    const without = (...ids: string[]) => new Set([...everyone].filter((id) => !ids.includes(id)));
+
+    it("is the one the previous set started with: players, roles and libero", () => {
+      const lineup = lineupFromSet(previousSet, everyone, ALL);
+      expect(lineup.positions).toEqual(starters);
+      expect(lineup.liberoId).toBe("lib");
+      expect(toPlayerRoles(lineup, ALL)).toEqual(previousSet.player_roles);
+    });
+
+    it("only has the positions of the format", () => {
+      const lineup = lineupFromSet(previousSet, everyone, existingPositions("4x4"));
+      expect(lineup.positions).toEqual({ p1: "a", p2: "b", p3: "c", p4: "d" });
+    });
+
+    it("leaves a player without a role when the previous set had none", () => {
+      const lineup = lineupFromSet({ ...previousSet, player_roles: {} }, everyone, ALL);
+      expect(lineup.positions).toEqual(starters);
+      expect(lineup.liberoId).toBeNull();
+      expect(positionsMissingRole(lineup, ALL)).toEqual(ALL);
+    });
+
+    it("has an empty position or no libero instead of a player no longer available", () => {
+      const lineup = lineupFromSet(previousSet, without("b", "lib"), ALL);
+      expect(emptyPositions(lineup, ALL)).toEqual([P2]);
+      expect(lineup.liberoId).toBeNull();
+      expect(toPlayerRoles(lineup, ALL)).not.toHaveProperty("b");
+      expect(lineup.positions[P1]).toBe("a");
+    });
+
+    it("is empty before the first set", () => {
+      expect(setupLineup(null, null, everyone, ALL)).toEqual(emptyLineup);
+    });
+
+    it("is what the scorer changed for this set, and only for this one", () => {
+      const lineup = rotateLineup(lineupFromSet(previousSet, everyone, ALL), "6x6");
+      const draft = { previousSetId: "set-1", lineup };
+      expect(setupLineup(draft, previousSet, everyone, ALL)).toEqual(lineup);
+      expect(setupLineup(draft, { ...previousSet, id: "set-2" }, everyone, ALL).positions).toEqual(starters);
+      expect(setupLineup({ previousSetId: null, lineup }, previousSet, everyone, ALL).positions).toEqual(starters);
+      expect(setupLineup({ previousSetId: null, lineup }, null, everyone, ALL)).toEqual(lineup);
+    });
+
+    it("drops a player no longer available from what the scorer changed", () => {
+      const lineup = rotateLineup(lineupFromSet(previousSet, everyone, ALL), "6x6");
+      const shown = setupLineup({ previousSetId: "set-1", lineup }, previousSet, without("a"), ALL);
+      expect(shown.positions).toEqual({ p1: "b", p2: "c", p3: "d", p4: "e", p5: "f" });
     });
   });
 });
