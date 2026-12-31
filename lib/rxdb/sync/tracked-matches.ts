@@ -19,6 +19,11 @@ export interface TrackedMatch {
   claim: ClaimState | null;
   lastOpenedAt: string;
   lostTo: ScorerInfo | null;
+  /**
+   * Held with a record made without the server, or kept over another device's, that isn't all uploaded yet. If scoring
+   * is lost meanwhile, the match is settled again instead of waiting for the person: the server only has a part of it.
+   */
+  unsentRecord?: true;
 }
 
 /**
@@ -66,15 +71,45 @@ export class TrackedMatches {
           claim: sameUser ? previous.claim : null,
           lostTo: sameUser ? previous.lostTo : null,
           lastOpenedAt: now,
+          ...(sameUser && previous.unsentRecord ? { unsentRecord: true } : {}),
         },
       };
     });
   }
 
-  setClaim(matchId: string, claim: ClaimState, lostTo: ScorerInfo | null = null): Promise<void> {
-    return this.modify((matches) =>
-      matches[matchId] ? { ...matches, [matchId]: { ...matches[matchId], claim, lostTo } } : matches
-    );
+  setClaim(
+    matchId: string,
+    claim: ClaimState,
+    lostTo: ScorerInfo | null = null,
+    { unsentRecord = false }: { unsentRecord?: boolean } = {}
+  ): Promise<void> {
+    return this.change(matchId, ({ unsentRecord: _previous, ...entry }) => ({
+      ...entry,
+      claim,
+      lostTo,
+      ...(unsentRecord ? { unsentRecord: true } : {}),
+    }));
+  }
+
+  /**
+   * This device records the match without reaching the server, so another one may record it too: they are compared
+   * before anything uploads. Only a claim among `from` changes, in one step.
+   */
+  recordedWithoutServer(matchId: string, from: ReadonlyArray<ClaimState | null> = ["held"]): Promise<void> {
+    return this.change(matchId, (entry) => {
+      if (!from.includes(entry.claim)) return entry;
+      const { unsentRecord: _implied, ...rest } = entry;
+      return { ...rest, claim: "pending-force", lostTo: null };
+    });
+  }
+
+  /** Everything this device recorded of the match is on the server. */
+  recordUploaded(matchId: string): Promise<void> {
+    return this.change(matchId, ({ unsentRecord: _uploaded, ...entry }) => entry);
+  }
+
+  private change(matchId: string, change: (entry: TrackedMatch) => TrackedMatch): Promise<void> {
+    return this.modify((matches) => (matches[matchId] ? { ...matches, [matchId]: change(matches[matchId]) } : matches));
   }
 
   remove(matchId: string): Promise<void> {

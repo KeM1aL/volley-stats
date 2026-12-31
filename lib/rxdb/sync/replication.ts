@@ -11,7 +11,7 @@ import { RxDBLeaderElectionPlugin } from "rxdb/plugins/leader-election";
 import { RxReplicationState, startReplicationOnLeaderShip } from "rxdb/plugins/replication";
 import { docsEqual } from "./conflict-handler";
 import { classifyPushError, countsTowardsAttemptLimit, MAX_TEMPORARY_ATTEMPTS, type PostgrestLikeError } from "./errors";
-import { addDocEqualityToQuery, pickSchemaFields, POSTGRES_INSERT_CONFLICT_CODE } from "./helper";
+import { addDocEqualityToQuery, POSTGRES_INSERT_CONFLICT_CODE, toLocalRow } from "./helper";
 import type { SupabaseCheckpoint, SupabaseReplicationOptions } from "./types";
 
 /** Server-only checkpoint column, set by a trigger (spec section 1). */
@@ -57,22 +57,15 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
   }
   addRxPlugin(RxDBLeaderElectionPlugin);
   const primaryPath = collection.schema.primaryPath as string;
-  const schemaProperties = collection.schema.jsonSchema.properties as Record<string, unknown>;
 
   function withDevice<Q>(query: Q): Q {
     return deviceId ? (query as any).setHeader("x-device-id", deviceId) : query;
   }
 
-  function rowToDoc(row: Record<string, unknown>): WithDeleted<any> {
-    const doc = pickSchemaFields(row, schemaProperties) as Record<string, unknown>;
-    doc._deleted = !!row[DELETED_FIELD];
-    return doc as WithDeleted<any>;
-  }
-
   async function fetchById(id: string): Promise<FetchOutcome> {
     const { data, error, status } = await withDevice(client.from(tableName).select("*").eq(primaryPath, id).limit(1));
     if (error) return { error, status };
-    return { doc: data && data.length === 1 ? rowToDoc(data[0]) : null };
+    return { doc: data && data.length === 1 ? toLocalRow(collection, data[0]) : null };
   }
 
   async function hasSession(): Promise<boolean> {
@@ -159,10 +152,12 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
             .limit(batchSize);
           const { data, error } = await withDevice(query);
           if (error) throw error;
+          // After the read, and also when it brought nothing: the first pull must not count as done while it is closed.
+          await options.pull?.gate?.();
           const rows = (data ?? []) as Record<string, any>[];
           const last = lastOfArray(rows);
           return {
-            documents: rows.map(rowToDoc),
+            documents: rows.map((row) => toLocalRow(collection, row)),
             checkpoint: last ? { id: last[primaryPath], modified: last[MODIFIED_FIELD] } : lastCheckpoint,
           };
         },
@@ -181,8 +176,11 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
         async handler(rows: RxReplicationWriteToMasterRow<any>[]) {
           // Without a session supabase-js sends the anon key. A write sent with it must not be judged once the
           // session is back: it would look refused for good. `update` checks again for one lost meanwhile.
-          if (!(await hasSession())) throw new PushRetryError([NO_SESSION.message!]);
           const { gate, reporter } = options.push!;
+          if (!(await hasSession())) {
+            await reporter?.unreachable();
+            throw new PushRetryError([NO_SESSION.message!]);
+          }
           const conflicts: WithDeleted<any>[] = [];
           const retryReasons: string[] = [];
 
@@ -245,7 +243,10 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               }
             }
             retryReasons.push(`${id}: ${classified.code}`);
-            if (classified.code === "network" || classified.code === "auth") break; // the next rows would fail too
+            if (classified.code === "network" || classified.code === "auth") {
+              await reporter?.unreachable();
+              break; // the next rows would fail too
+            }
           }
 
           if (retryReasons.length > 0) throw new PushRetryError(retryReasons);

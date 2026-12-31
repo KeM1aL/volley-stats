@@ -87,7 +87,7 @@ describe("the more complete of two records", () => {
   });
 
   // This device's record replaces the other one row by row: a cut upload leaves both on the server.
-  it("does not count the server's rows this device already replaced", () => {
+  it("does not count what this device already uploaded of its own record for the other one", () => {
     const theirs = played("HAHAHA", "HA");
     const mine = played("HAHAH", "HAHA");
     const server = copy(theirs);
@@ -98,6 +98,31 @@ describe("the more complete of two records", () => {
     here.sets.push(...theirs.sets.map((row) => ({ ...row, _deleted: true })));
     here.score_points.push(...theirs.score_points.map((row) => ({ ...row, _deleted: true })));
     expect(isMoreComplete(here, server, FORMAT)).toBe(true);
+  });
+
+  it("counts the other record whole when it went on before this device uploaded anything", () => {
+    const server = played("HAHAHA", "HAHA");
+    const here = played("HAHAH", "HAHA");
+    here.sets.push(...server.sets.map((row) => ({ ...row, _deleted: true })));
+    here.score_points.push(...server.score_points.slice(0, 6).map((row) => ({ ...row, _deleted: true })));
+    expect(isMoreComplete(here, server, FORMAT)).toBe(false);
+  });
+
+  it("counts for both the points recorded before they parted, after a cut upload too", () => {
+    const start = played("HAHA");
+    const go = (rallies: number) => {
+      const record = copy(start);
+      for (let n = 5; n < 5 + rallies; n++) {
+        record.score_points.push(live(aScorePoint(MATCH, record.sets[0].id, n, { home_score: 2, away_score: n - 2 })));
+      }
+      return record;
+    };
+    const theirs = go(3);
+    const mine = go(2);
+    const server = copy(theirs);
+    server.score_points.push(...copy(mine).score_points.slice(4));
+    mine.score_points.push(...theirs.score_points.slice(4).map((row) => ({ ...row, _deleted: true })));
+    expect(isMoreComplete(mine, server, FORMAT)).toBe(false);
   });
 
   it("still counts a point of the server that this device undid", () => {

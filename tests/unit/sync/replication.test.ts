@@ -14,6 +14,7 @@ function recordingReporter(neverUploaded = new Set<string>(), notCreatedHere = n
     rejected: [] as Array<{ id: string; code: string; neverUploaded: boolean }>,
     superseded: [] as string[],
     attempts: [] as string[],
+    unreachable: 0,
   };
   const reporter: PushReporter = {
     rejected: async (doc, error, opts) => {
@@ -21,6 +22,9 @@ function recordingReporter(neverUploaded = new Set<string>(), notCreatedHere = n
     },
     superseded: async (doc) => {
       calls.superseded.push(doc.id);
+    },
+    unreachable: async () => {
+      calls.unreachable += 1;
     },
     temporaryFailure: async (doc) => {
       calls.attempts.push(doc.id);
@@ -310,6 +314,7 @@ describe("replicateSupabase", () => {
     const set = aSet(matchId);
     await db.sets.insert(set as any);
     await holdsFor(() => server.row("sets", set.id) === undefined, 300, "nothing stored while the server is offline");
+    expect(calls.unreachable).toBeGreaterThan(0);
     server.offline = false;
     await waitFor(() => !!server.row("sets", set.id), { message: "uploaded after the outage" });
     expect(calls.attempts).toEqual([]);

@@ -47,7 +47,10 @@ describe("MatchSync", () => {
       pending,
       deviceId: "device-a",
       claim: async () => "ok",
+      pullGate: async () => {},
       onSuperseded: async () => {},
+      onUnreachable: async () => {},
+      onIdle: async () => {},
       onSynced: async (synchronized) => {
         synced.push(synchronized);
       },

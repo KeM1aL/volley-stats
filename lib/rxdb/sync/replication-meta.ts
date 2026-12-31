@@ -1,0 +1,120 @@
+import {
+  createRevision,
+  flatCloneDocWithMeta,
+  getComposedPrimaryKeyOfDocumentData,
+  getDefaultRevision,
+  getRxReplicationMetaInstanceSchema,
+  hasEncryption,
+  now,
+  overwritable,
+  type BulkWriteRow,
+  type RxCollection,
+  type RxDocumentData,
+  type RxStorageInstance,
+  type RxStorageReplicationMeta,
+  type WithDeleted,
+} from "rxdb";
+import type { LocalDatabase } from "../collections";
+
+type MetaDoc = RxStorageReplicationMeta<any, unknown>;
+type MetaInstance = RxStorageInstance<MetaDoc, any, any>;
+
+/** Strips RxDB's bookkeeping fields, as the upstream does before comparing with the assumed master. */
+export function toDocState(doc: RxDocumentData<any>): WithDeleted<any> {
+  const { _meta: _m, _rev: _r, _attachments: _a, ...state } = doc;
+  return state as WithDeleted<any>;
+}
+
+/**
+ * Opens the storage where RxDB keeps, per row, the "assumed master state": the server's version this device last knew.
+ * It is the one RxReplicationState opens for this collection and identifier (plugins/replication/index.ts), so the
+ * replication must be stopped while it is written.
+ */
+async function withMetaInstance<T>(
+  db: LocalDatabase,
+  collection: RxCollection<any>,
+  replicationIdentifier: string,
+  work: (instance: MetaInstance, metaId: (docId: string) => string) => Promise<T>
+): Promise<T> {
+  const collectionName =
+    "rx-replication-meta-" + (await db.hashFunction([collection.name, replicationIdentifier].join("-")));
+  const schema = getRxReplicationMetaInstanceSchema<any, unknown>(
+    collection.schema.jsonSchema,
+    hasEncryption(collection.schema.jsonSchema)
+  );
+  const instance = await db.storage.createStorageInstance<MetaDoc>({
+    databaseName: db.name,
+    collectionName,
+    databaseInstanceToken: db.token,
+    multiInstance: db.multiInstance,
+    options: {},
+    schema,
+    password: db.password,
+    devMode: overwritable.isDevMode(),
+  });
+  try {
+    return await work(instance, (docId) =>
+      getComposedPrimaryKeyOfDocumentData(schema, { itemId: docId, isCheckpoint: "0" })
+    );
+  } finally {
+    await instance.close();
+  }
+}
+
+/** The server's version this device last knew of these rows (absent: it never knew one). */
+export async function readAssumedStates(
+  db: LocalDatabase,
+  collection: RxCollection<any>,
+  replicationIdentifier: string,
+  ids: string[]
+): Promise<Map<string, WithDeleted<any>>> {
+  if (ids.length === 0) return new Map();
+  return withMetaInstance(db, collection, replicationIdentifier, async (instance, metaId) => {
+    const found = await instance.findDocumentsById(ids.map(metaId), true);
+    return new Map(found.map((meta) => [meta.itemId, meta.docData as WithDeleted<any>]));
+  });
+}
+
+/**
+ * Writes the "assumed master state" of these rows, as RxDB's getMetaWriteRow (replication-protocol/meta-instance.ts)
+ * does after a push: the upstream skips a row equal to it, and otherwise sends the row as an edit of it.
+ */
+export async function writeAssumedStates(
+  db: LocalDatabase,
+  collection: RxCollection<any>,
+  replicationIdentifier: string,
+  states: WithDeleted<any>[]
+): Promise<void> {
+  if (states.length === 0) return;
+  await withMetaInstance(db, collection, replicationIdentifier, async (instance, metaId) => {
+    const primaryPath = collection.schema.primaryPath as string;
+    const previousById = new Map(
+      (await instance.findDocumentsById(states.map((state) => metaId(state[primaryPath])), true)).map((meta) => [
+        meta.itemId,
+        meta,
+      ])
+    );
+    const rows: BulkWriteRow<MetaDoc>[] = states.map((state) => {
+      const docId = state[primaryPath] as string;
+      const previous = previousById.get(docId);
+      const document: RxDocumentData<MetaDoc> = previous
+        ? flatCloneDocWithMeta(previous)
+        : {
+            id: metaId(docId),
+            isCheckpoint: "0",
+            itemId: docId,
+            docData: state,
+            _attachments: {},
+            _deleted: false,
+            _rev: getDefaultRevision(),
+            _meta: { lwt: 0 },
+          };
+      document.docData = state;
+      document._meta.lwt = now();
+      document._rev = createRevision(db.token, previous);
+      return { previous, document };
+    });
+    const result = await instance.bulkWrite(rows, "sync-assumed-states");
+    if (result.error.length > 0) throw new Error(`could not write ${result.error.length} replication state(s)`);
+  });
+}

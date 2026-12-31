@@ -113,7 +113,7 @@ describe("SyncManager: a lost match nobody takes back", () => {
       expect(await d.manager.syncMatch(otherMatchId, 5000)).toBe(true);
       // The other match opened while the alignment was still waiting on the hung server:
       expect(alignmentFailed(warn)).toBe(false);
-      await d.manager.refreshMatch(otherMatchId);
+      expect(await d.manager.claimMatch(otherMatchId)).toMatchObject({ claimed: true });
       await d.manager.setUser(testUser()); // the lifecycle queue is free
       await waitFor(() => alignmentFailed(warn), { message: "the alignment gave up after its timeout" });
       expect(await tracked.entry(suite.matchId())).toMatchObject({ claim: "lost" });

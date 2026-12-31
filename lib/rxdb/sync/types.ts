@@ -42,6 +42,8 @@ export interface PushGate {
 export interface PushReporter {
   rejected(doc: WithDeleted<any>, error: ClassifiedError, opts: { neverUploaded: boolean }): Promise<void>;
   superseded(doc: WithDeleted<any>): Promise<void>;
+  /** The server couldn't be reached, or there is no session to reach it with: nobody can tell who scores the match. */
+  unreachable(): Promise<void>;
   /** Called for failures that count towards MAX_TEMPORARY_ATTEMPTS; returns the attempts so far. */
   temporaryFailure(doc: WithDeleted<any>, error: ClassifiedError): Promise<number>;
   neverUploaded(docId: string): Promise<boolean>;
@@ -63,7 +65,12 @@ export interface SupabaseReplicationOptions {
   retryTime?: number;
   waitForLeadership?: boolean;
   autoStart?: boolean;
-  pull?: { batchSize?: number; queryBuilder?: (query: any) => any };
+  pull?: {
+    batchSize?: number;
+    queryBuilder?: (query: any) => any;
+    /** Called with rows read and not stored yet: a throw keeps them out, and they are read again after `retryTime`. */
+    gate?: () => Promise<void>;
+  };
   push?: {
     batchSize?: number;
     modifier?: (doc: WithDeleted<any>) => WithDeleted<any> | null;

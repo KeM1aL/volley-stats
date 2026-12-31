@@ -427,27 +427,6 @@ describe("SyncManager lifecycle", () => {
     }
   });
 
-  it("refreshes a synced match on demand (rows pushed by another device since the last pull)", async () => {
-    const d = await suite.device();
-    await d.signIn();
-    expect(await d.openMatch(suite.matchId())).toBe(true);
-    await d.manager.awaitMatchInSync(suite.matchId());
-    const set = suite.server().seed("sets", aSet(suite.matchId(), { set_number: 2 }));
-    // no realtime stream: only a pull brings it
-    await holdsFor(async () => (await d.db.sets.findOne(set.id).exec()) === null, 100, "no pull without a refresh");
-    expect(await d.manager.refreshMatch(suite.matchId())).toBe(true);
-    expect(await d.db.sets.findOne(set.id).exec()).not.toBeNull();
-  });
-
-  it("reports a refresh that can't finish in time", async () => {
-    const d = await suite.device();
-    await d.signIn();
-    await d.scoreMatch(suite.matchId());
-    d.goOffline();
-    await d.startSet(suite.matchId());
-    expect(await d.manager.refreshMatch(suite.matchId(), 200)).toBe(false);
-  });
-
   it("asks the platform to keep local data", async () => {
     const d = await suite.device();
     await d.signIn();

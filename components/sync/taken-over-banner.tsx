@@ -19,15 +19,13 @@ import { formatTime } from "./format";
 
 /**
  * Shown instead of the scoring controls once another device took the match over. Scoring can be
- * taken back after a confirmation: this device's changes superseded by the takeover are discarded.
+ * taken back after a confirmation: the more complete of the two records is then kept.
  */
 export function TakenOverBanner({
   holder,
-  busy,
   onTakeBack,
 }: {
   holder: ScorerInfo | null;
-  busy: boolean;
   onTakeBack: () => void;
 }) {
   const t = useTranslations("sync");
@@ -46,7 +44,6 @@ export function TakenOverBanner({
         <Button
           size="sm"
           variant="outline"
-          disabled={busy}
           onClick={() => setConfirming(true)}
           data-testid="take-back-scoring"
         >

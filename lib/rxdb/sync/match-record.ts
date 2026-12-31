@@ -45,7 +45,7 @@ export function changedElsewhere(
  * played. The server's stays on a tie. `rules` null: the format isn't on this device, only the rallies count.
  */
 export function isMoreComplete(here: MatchRecord, server: MatchRecord, rules: ScoringRules | null): boolean {
-  const theirs = withoutReplacedRows(server, here);
+  const theirs = withoutCutUpload(server, here);
   const mySets = playedSets(here, theirs);
   const theirSets = playedSets(theirs, here);
   if (rules) {
@@ -56,26 +56,32 @@ export function isMoreComplete(here: MatchRecord, server: MatchRecord, rules: Sc
 }
 
 /**
- * The server's record without the rows this device already replaced by its own record (removed here, with the time of
- * the server's version: an undo moves it). An upload cut midway leaves both on the server; counted together, they
- * would look like a longer match than either device recorded.
+ * The server's record without what this device uploaded of its own over it. When this device's record replaces the
+ * other one, the other's rows are first removed here, keeping the time of the server's version (an undo moves it). Such
+ * rows still live on the server mean that the upload was cut: the server then has points of both records, which counted
+ * together would look like a longer match than either device recorded. From the first replaced point on, the points
+ * that are also on this device are its own.
  */
-function withoutReplacedRows(server: MatchRecord, here: MatchRecord): MatchRecord {
-  const kept = (table: MatchCollectionName) => {
+function withoutCutUpload(server: MatchRecord, here: MatchRecord): MatchRecord {
+  const setNumbers = new Map(server.sets.map((set) => [set.id, set.set_number as number]));
+  const position = (point: WithDeleted<any>) => (setNumbers.get(point.set_id) ?? 0) * POINTS_PER_SET + point.point_number;
+  const replaced = (table: "sets" | "score_points") => {
     const local = byId(here[table]);
     return server[table].filter((row) => {
       const mine = local.get(row.id);
-      return !mine?._deleted || isoToMicros(mine.updated_at) !== isoToMicros(row.updated_at);
+      return !row._deleted && mine?._deleted && isoToMicros(mine.updated_at) === isoToMicros(row.updated_at);
     });
   };
-  return {
-    matches: server.matches,
-    sets: kept("sets"),
-    player_stats: kept("player_stats"),
-    score_points: kept("score_points"),
-    events: kept("events"),
-  };
+  const firstReplaced = Math.min(
+    ...replaced("sets").map((set) => set.set_number * POINTS_PER_SET),
+    ...replaced("score_points").map(position)
+  );
+  const mine = byId(here.score_points.filter((point) => !point._deleted));
+  return { ...server, score_points: server.score_points.filter((point) => !mine.has(point.id) || position(point) < firstReplaced) };
 }
+
+/** More than any set can have, to order points across the sets. */
+const POINTS_PER_SET = 1000;
 
 interface PlayedSet {
   number: number;

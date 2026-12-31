@@ -13,7 +13,12 @@ export interface MatchSyncDeps {
   pending: PendingChanges;
   deviceId: string;
   claim: ClaimCheck;
+  /** Throws while rows of the server must not enter the match on this device. */
+  pullGate(matchId: string): Promise<void>;
   onSuperseded(matchId: string): Promise<void>;
+  onUnreachable(matchId: string): Promise<void>;
+  /** A table is in sync: something of the match may just have become fully uploaded. */
+  onIdle(matchId: string): Promise<void>;
   onSynced(matchId: string): Promise<void>;
   waitForLeadership: boolean;
   retryTime: number;
@@ -46,7 +51,10 @@ export class MatchSync {
         live: true,
         retryTime: this.deps.retryTime,
         waitForLeadership: this.deps.waitForLeadership,
-        pull: { queryBuilder: (query) => query.eq(field, this.matchId) },
+        pull: {
+          queryBuilder: (query) => query.eq(field, this.matchId),
+          gate: () => this.deps.pullGate(this.matchId),
+        },
         push: {
           // Each match's replication only pushes that match's rows.
           modifier: (doc) => (matchIdOf(table, doc) === this.matchId ? doc : null),
@@ -71,6 +79,7 @@ export class MatchSync {
                   .awaitInSync()
                   .then(() => this.deps.pending.clearSettled(this.deps.db, this.matchId, table, before))
                   .then((graceEndsInMs) => this.scheduleSettleCheck(table, graceEndsInMs, settleAgain))
+                  .then(() => this.deps.onIdle(this.matchId))
                   // Keep the error inside the inner stream so the outer subscription survives.
                   .catch((error) => this.warn(table, "settle check failed", error))
               );
@@ -123,13 +132,14 @@ export class MatchSync {
   }
 
   private reporter(table: MatchCollectionName): PushReporter {
-    const { pending, onSuperseded } = this.deps;
+    const { pending, onSuperseded, onUnreachable } = this.deps;
     return {
       rejected: (doc, error, opts) => pending.reject(table, doc, error, opts),
       superseded: async (doc) => {
         await pending.supersede(table, doc);
         await onSuperseded(this.matchId);
       },
+      unreachable: () => onUnreachable(this.matchId),
       temporaryFailure: (doc) => pending.recordAttempt(table, doc),
       neverUploaded: (docId) => pending.isNeverUploaded(table, docId),
       createdHere: async (docId) => {

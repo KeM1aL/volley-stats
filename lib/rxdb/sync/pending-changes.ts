@@ -1,5 +1,6 @@
-import { toTypedRxJsonSchema, type RxCollection, type RxDatabase, type RxDocumentData } from "rxdb";
+import { toTypedRxJsonSchema, type BulkWriteRow, type RxCollection, type RxDatabase, type RxDocumentData } from "rxdb";
 import { filter, firstValueFrom, map, of, timeout, type Observable } from "rxjs";
+import { storedRows } from "../stored-rows";
 import { WriteRefusedError, type ClassifiedError } from "./errors";
 import { isoToMicros } from "./timestamps";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
@@ -343,6 +344,11 @@ export class PendingChanges {
     return docs.map((doc) => doc.toJSON() as PendingChange);
   }
 
+  /** Every entry of the match, read from storage like `withStatus`. */
+  ofMatch(matchId: string): Promise<RxDocumentData<PendingChange>[]> {
+    return storedRows(this.collection, { match_id: matchId });
+  }
+
   /**
    * The entries among these ids that have this status, read from storage (not RxDB's document cache,
    * which can lag behind another tab's write). Their revision guards removeUnchanged: a rejected row
@@ -367,6 +373,56 @@ export class PendingChanges {
     );
     const failed = new Set(result.error.map((error) => error.documentId));
     return new Set(entries.map((entry) => entry.id).filter((id) => !failed.has(id)));
+  }
+
+  /**
+   * Replaces these entries: exactly these rows are unsent from now on, whatever their entries said (a settlement kept
+   * this device's record, so even superseded rows upload). One storage write, so it is done whole or not at all.
+   */
+  async replaceEntries(
+    previous: PendingChange[],
+    unsent: ReadonlyArray<{ table: MatchCollectionName; doc: PendingDoc; onServer: boolean }>
+  ): Promise<void> {
+    const now = this.now();
+    const next = new Map<string, PendingChange>(
+      unsent.map(({ table, doc, onServer }) => {
+        const id = pendingId(table, doc.id);
+        const entry: PendingChange = {
+          id,
+          table_name: table,
+          doc_id: doc.id,
+          match_id: matchIdOf(table, doc),
+          status: "pending",
+          attempts: 0,
+          error_code: null,
+          error_params: null,
+          never_uploaded: !onServer,
+          is_insert: !onServer,
+          doc_updated_at: doc.updated_at ?? now,
+          created_at: now,
+          updated_at: now,
+        };
+        return [id, entry];
+      })
+    );
+    const ids = [...new Set([...previous.map((entry) => entry.id), ...next.keys()])];
+    if (ids.length === 0) return;
+    const stored = new Map(
+      (await this.collection.storageInstance.findDocumentsById(ids, true)).map((entry) => [entry.id, entry])
+    );
+    const rows: BulkWriteRow<PendingChange>[] = [];
+    for (const id of ids) {
+      const before = stored.get(id);
+      const entry = next.get(id);
+      if (entry) {
+        const document = { ...entry, _deleted: false, _attachments: {}, _meta: before?._meta ?? { lwt: 0 }, _rev: before?._rev ?? "" };
+        rows.push({ previous: before, document });
+      } else if (before && !before._deleted) {
+        rows.push({ previous: before, document: { ...before, _deleted: true } });
+      }
+    }
+    const { error } = await this.collection.storageInstance.bulkWrite(rows, "sync-replace-entries");
+    if (error.length > 0) throw new Error(`could not write ${error.length} pending entries (status ${error[0].status})`);
   }
 
   count(filter: PendingFilter = {}): Promise<number> {

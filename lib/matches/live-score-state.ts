@@ -38,6 +38,40 @@ export async function readScoreState(db: LocalDatabase, matchId: string): Promis
   return { match: toRow(match), sets, lastSetPoints };
 }
 
+/** The whole match as the live page shows it, without its format. Null when it isn't on this device. */
+export async function readMatchState(
+  db: LocalDatabase,
+  matchId: string
+): Promise<(MatchState & { match: Match }) | null> {
+  const [score, points, stats, events] = await Promise.all([
+    readScoreState(db, matchId),
+    storedRows(db.score_points, { match_id: matchId }).then(oldestFirst),
+    storedRows(db.player_stats, { match_id: matchId }).then(oldestFirst),
+    storedRows(db.events, { match_id: matchId }).then(oldestFirst),
+  ]);
+  if (!score) return null;
+  const { match, sets } = score;
+  const currentSet = sets.at(-1) ?? null;
+  const ofCurrentSet = (row: { set_id?: string | null }) => currentSet !== null && row.set_id === currentSet.id;
+  return {
+    match,
+    sets,
+    currentSet,
+    points,
+    setPoints: points.filter(ofCurrentSet),
+    stats,
+    setStats: stats.filter(ofCurrentSet),
+    events,
+    setEvents: events.filter(ofCurrentSet),
+    score: { home: currentSet?.home_score ?? 0, away: currentSet?.away_score ?? 0 },
+  };
+}
+
+function oldestFirst<T>(rows: RxDocumentData<T>[]): T[] {
+  const createdAt = (row: RxDocumentData<T>) => Date.parse((row as unknown as { created_at: string }).created_at);
+  return [...rows].sort((a, b) => createdAt(a) - createdAt(b)).map(toRow);
+}
+
 /**
  * Whether the screen shows the score stored on this device. An action is computed from what the screen shows, so one
  * from a screen left behind (another tab scored, the match was read again) would write its old score over the match.

@@ -1,23 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import {
-  createRevision,
-  flatCloneDocWithMeta,
-  getComposedPrimaryKeyOfDocumentData,
-  getDefaultRevision,
-  getRxReplicationMetaInstanceSchema,
-  hasEncryption,
-  now,
-  overwritable,
-  type BulkWriteRow,
-  type RxCollection,
-  type RxDocumentData,
-  type RxStorageReplicationMeta,
-  type WithDeleted,
-} from "rxdb";
+import { now, type BulkWriteRow, type RxCollection, type RxDocumentData, type WithDeleted } from "rxdb";
 import type { LocalDatabase } from "../collections";
-import { pickSchemaFields } from "./helper";
+import { toLocalRow } from "./helper";
 import { matchReplicationIdentifier } from "./match-sync";
 import type { PendingChange, PendingChanges, PendingStatus } from "./pending-changes";
+import { toDocState, writeAssumedStates } from "./replication-meta";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
 
 /** Ids per request when fetching the server's version of the rows (keeps the URL short). */
@@ -95,8 +82,7 @@ export async function planRejectedDiscard(
 }
 
 /**
- * Second half, local only: writes the planned server versions and deletes the entries, as a
- * take-back does. An entry that changed since it was listed (its row was edited, so it is pending
+ * Second half, local only: writes the planned server versions and deletes the entries. An entry that changed since it was listed (its row was edited, so it is pending
  * again) or is gone keeps its row as it is. Returns how many entries were deleted.
  */
 export async function applyDiscardPlan(db: LocalDatabase, pending: PendingChanges, plan: DiscardPlan): Promise<number> {
@@ -174,7 +160,6 @@ async function fetchServerDocs(
   deviceId: string,
   signal?: AbortSignal
 ): Promise<Map<string, WithDeleted<any>>> {
-  const properties = collection.schema.jsonSchema.properties as Record<string, unknown>;
   const docs = new Map<string, WithDeleted<any>>();
   for (let start = 0; start < ids.length; start += FETCH_CHUNK) {
     signal?.throwIfAborted();
@@ -184,18 +169,11 @@ async function fetchServerDocs(
     const { data, error } = await query;
     if (error) throw error;
     for (const row of (data ?? []) as Record<string, unknown>[]) {
-      // Same shape as a pulled row (replication.ts rowToDoc).
-      docs.set(String(row.id), { ...pickSchemaFields(row, properties), _deleted: !!row._deleted } as WithDeleted<any>);
+      docs.set(String(row.id), toLocalRow(collection, row));
     }
   }
   signal?.throwIfAborted();
   return docs;
-}
-
-/** Strips RxDB's bookkeeping fields, as the upstream does before comparing with the assumed master. */
-function toDocState(doc: RxDocumentData<any>): WithDeleted<any> {
-  const { _meta: _m, _rev: _r, _attachments: _a, ...state } = doc;
-  return state as WithDeleted<any>;
 }
 
 /**
@@ -232,75 +210,13 @@ async function alignRows(
   }
   if (forkWrites.length > 0) {
     // The wrapped storage instance sets `_rev` and `_meta.lwt`; the collection sees the change (queries update).
-    const result = await collection.storageInstance.bulkWrite(forkWrites, "sync-take-back");
+    const result = await collection.storageInstance.bulkWrite(forkWrites, "sync-discard");
     for (const error of result.error) {
       if (error.status !== 409) throw new Error(`discard: could not write local row ${error.documentId} (status ${error.status})`);
       finalStates.delete(error.documentId);
     }
   }
   const states = [...finalStates.values()].filter((state): state is WithDeleted<any> => state !== null);
-  await writeAssumedMasterStates(db, collection, replicationIdentifier, states);
+  await writeAssumedStates(db, collection, replicationIdentifier, states);
   return new Set(finalStates.keys());
-}
-
-/**
- * Writes the replication's "assumed master state" of these rows, as RxDB's getMetaWriteRow
- * (replication-protocol/meta-instance.ts) does after a push. The meta storage instance is the one
- * RxReplicationState opens for this collection and identifier (plugins/replication/index.ts).
- */
-async function writeAssumedMasterStates(
-  db: LocalDatabase,
-  collection: RxCollection<any>,
-  replicationIdentifier: string,
-  states: WithDeleted<any>[]
-): Promise<void> {
-  if (states.length === 0) return;
-  const collectionName =
-    "rx-replication-meta-" + (await db.hashFunction([collection.name, replicationIdentifier].join("-")));
-  const schema = getRxReplicationMetaInstanceSchema<any, unknown>(
-    collection.schema.jsonSchema,
-    hasEncryption(collection.schema.jsonSchema)
-  );
-  const metaInstance = await db.storage.createStorageInstance<RxStorageReplicationMeta<any, unknown>>({
-    databaseName: db.name,
-    collectionName,
-    databaseInstanceToken: db.token,
-    multiInstance: db.multiInstance,
-    options: {},
-    schema,
-    password: db.password,
-    devMode: overwritable.isDevMode(),
-  });
-  try {
-    const primaryPath = collection.schema.primaryPath as string;
-    const metaIds = states.map((state) =>
-      getComposedPrimaryKeyOfDocumentData(schema, { itemId: state[primaryPath], isCheckpoint: "0" })
-    );
-    const previousById = new Map(
-      (await metaInstance.findDocumentsById(metaIds, true)).map((meta) => [meta.itemId, meta])
-    );
-    const rows: BulkWriteRow<RxStorageReplicationMeta<any, unknown>>[] = states.map((state, index) => {
-      const previous = previousById.get(state[primaryPath]);
-      const document: RxDocumentData<RxStorageReplicationMeta<any, unknown>> = previous
-        ? flatCloneDocWithMeta(previous)
-        : {
-            id: metaIds[index],
-            isCheckpoint: "0",
-            itemId: state[primaryPath],
-            docData: state,
-            _attachments: {},
-            _deleted: false,
-            _rev: getDefaultRevision(),
-            _meta: { lwt: 0 },
-          };
-      document.docData = state;
-      document._meta.lwt = now();
-      document._rev = createRevision(db.token, previous);
-      return { previous, document };
-    });
-    const result = await metaInstance.bulkWrite(rows, "sync-take-back-meta");
-    if (result.error.length > 0) throw new Error(`discard: could not write ${result.error.length} replication state(s)`);
-  } finally {
-    await metaInstance.close();
-  }
 }

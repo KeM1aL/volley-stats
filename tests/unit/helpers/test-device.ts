@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import type { MatchState } from "@/lib/commands/command";
-import { readScoreState } from "@/lib/matches/live-score-state";
+import { readMatchState } from "@/lib/matches/live-score-state";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
 import { docsEqual } from "@/lib/rxdb/sync/conflict-handler";
 import { pickSchemaFields } from "@/lib/rxdb/sync/helper";
@@ -51,6 +51,7 @@ export class TestDevice {
       pending: this.pending,
       waitForLeadership: false,
       retryTime: 50,
+      stillRecordMs: 100,
       ...this.syncOptions,
     });
   }
@@ -87,20 +88,8 @@ export class TestDevice {
 
   /** What the live page shows after loading the match. */
   async screen(matchId: string): Promise<MatchState> {
-    const { match, sets, lastSetPoints } = (await readScoreState(this.db, matchId))!;
-    const currentSet = sets.at(-1) ?? null;
-    return {
-      match: { ...match, match_formats: aFormat() },
-      currentSet,
-      sets,
-      setPoints: lastSetPoints,
-      points: lastSetPoints,
-      setStats: [],
-      stats: [],
-      setEvents: [],
-      events: [],
-      score: { home: currentSet?.home_score ?? 0, away: currentSet?.away_score ?? 0 },
-    };
+    const state = (await readMatchState(this.db, matchId))!;
+    return { ...state, match: { ...state.match, match_formats: aFormat() } };
   }
 
   async startSet(matchId: string, overrides: Record<string, unknown> = {}) {

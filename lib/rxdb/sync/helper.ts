@@ -1,5 +1,5 @@
 import { SupabaseClient } from '@supabase/supabase-js';
-import { RxJsonSchema, RxDocumentData, WithDeleted } from 'rxdb';
+import { RxCollection, RxJsonSchema, RxDocumentData, WithDeleted } from 'rxdb';
 
 export const POSTGRES_INSERT_CONFLICT_CODE = "23505";
 export const DEFAULT_MODIFIED_FIELD = '_modified';
@@ -78,4 +78,10 @@ export function pickSchemaFields<T extends Record<string, unknown>>(
     if (key === "_deleted" || Object.hasOwn(schemaProperties, key)) out[key] = row[key];
   }
   return out as Partial<T>;
+}
+
+/** A server row in the shape the replications store. */
+export function toLocalRow(collection: RxCollection<any>, row: Record<string, unknown>): WithDeleted<any> {
+  const properties = collection.schema.jsonSchema.properties as Record<string, unknown>;
+  return { ...pickSchemaFields(row, properties), _deleted: !!row._deleted } as WithDeleted<any>;
 }
