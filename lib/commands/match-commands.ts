@@ -4,6 +4,7 @@ import { VolleyballDatabase } from "../rxdb/database";
 import { PointType, StatResult } from "../enums";
 import { SubstitutionDetails } from "../types/events";
 import { rotatePositions } from "../matches/set-lineup";
+import { setWinner } from "../matches/set-winner";
 
 /**
  * The document to insert when a command runs. A redo (execute after undo) re-inserts rows the undo
@@ -252,20 +253,8 @@ export class ScorePointCommand implements Command {
       }
     }
 
-    let setTerminated = false;
-    //TODO manage 1 set to win & no tie break (means draw possible)
-    const TIE_BREAK_SET_NUMBER = format.sets_to_win * 2 - 1;
-    if (
-      (setNumber < TIE_BREAK_SET_NUMBER &&
-        (homeScore >= format.point_by_set || awayScore >= format.point_by_set) &&
-        (format.decisive_point || Math.abs(homeScore - awayScore) >= 2)) ||
-      (setNumber === TIE_BREAK_SET_NUMBER &&
-        (homeScore >= format.point_final_set || awayScore >= format.point_final_set) &&
-        (format.decisive_point || Math.abs(homeScore - awayScore) >= 2))
-    ) {
-      this.set.status = "completed";
-      setTerminated = true;
-    }
+    const winner = setWinner(format, setNumber, homeScore, awayScore);
+    if (winner) this.set.status = "completed";
     const newSet = { ...previousState.currentSet!, ...this.set };
     this.newState = {
       ...previousState,
@@ -276,16 +265,10 @@ export class ScorePointCommand implements Command {
       score: { home: point.home_score, away: point.away_score },
     };
 
-    if (setTerminated) {
+    if (winner) {
       this.match = {
-        home_score:
-          homeScore > awayScore
-            ? previousState.match!.home_score! + 1
-            : previousState.match!.home_score!,
-        away_score:
-          awayScore > homeScore
-            ? previousState.match!.away_score! + 1
-            : previousState.match!.away_score!,
+        home_score: previousState.match!.home_score! + (winner === "home" ? 1 : 0),
+        away_score: previousState.match!.away_score! + (winner === "away" ? 1 : 0),
       };
       //TODO manage no tie break (means draw possible)
       if (
