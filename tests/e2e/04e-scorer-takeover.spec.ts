@@ -65,7 +65,8 @@ test('a second device takes over scoring, the first becomes read-only, then take
   await expectServerMatchesDevice(scoreB, matchId);
   await contextB.close();
 
-  // Device A takes scoring back: its refused point is discarded, it shows the server's match, and its next point uploads.
+  // Device A takes scoring back: with its refused point it has as many as the server, whose score is then kept. A shows
+  // the server's match, and its next point uploads.
   await page.getByTestId('take-back-scoring').first().click();
   const confirm = page.getByTestId('take-back-dialog');
   await expect(confirm).toBeVisible();

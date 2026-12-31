@@ -8,6 +8,7 @@ import { useOnlineStatus } from "@/hooks/use-online-status";
 import { writeUnsentHint } from "@/lib/rxdb/pending-hint";
 import type { SyncManager } from "@/lib/rxdb/sync/manager";
 import { AllSavedToast } from "@/components/sync/all-saved-toast";
+import { SettledToast } from "@/components/sync/settled-toast";
 import { deriveSyncStatus, type SyncStatus } from "@/lib/rxdb/sync/status";
 
 export const SyncStatusContext = createContext<SyncStatus | null>(null);
@@ -41,6 +42,7 @@ export function SyncStatusProvider({ children }: { children: React.ReactNode }) 
   return (
     <SyncStatusContext.Provider value={status}>
       <AllSavedToast state={status?.state ?? null} />
+      <SettledToast manager={manager} />
       {children}
     </SyncStatusContext.Provider>
   );

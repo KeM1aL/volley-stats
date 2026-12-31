@@ -65,6 +65,7 @@ import { homeAndAwayTeams } from "@/lib/matches/match-teams";
 import { clearLastLiveMatch, saveLastLiveMatch } from "@/lib/matches/last-live-match";
 import { useBeforeUnloadWhenUnsent, useMatchUnsentCount } from "@/hooks/use-unsent-guard";
 import { useLeaveGuard } from "@/components/providers/leave-guard-provider";
+import { WriteRefusedError } from "@/lib/rxdb/sync/errors";
 import { isClaimForbidden } from "@/lib/rxdb/sync/scorer-claim";
 import {
   offlineConfirmFollowUp,
@@ -437,6 +438,21 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     [db, matchId]
   );
 
+  /**
+   * Says why SyncManager.record refused an action; false for any other error. A screen behind the match stored on this
+   * device is brought up to it.
+   */
+  const explainRefusal = useCallback(
+    async (error: unknown): Promise<boolean> => {
+      if (!(error instanceof WriteRefusedError)) return false;
+      const behind = error.reason === "screen-behind";
+      if (behind) await showMatch().catch((failed) => console.warn("Showing the stored match failed:", failed));
+      toast({ variant: "destructive", title: tSync(behind ? "claim.screenReloaded" : "claim.notRecorded") });
+      return true;
+    },
+    [showMatch, tSync]
+  );
+
   const onSetSetupComplete = useCallback(
     async (newSet: Set) => {
       if (!db || scoringBlocked || history.isBusy()) return;
@@ -446,6 +462,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         const newMatchState = await history.executeCommand(command, matchState, record);
         setMatchState(newMatchState);
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to complete set setup:", error);
         toast({
           variant: "destructive",
@@ -454,7 +471,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState, history, record, t, scoringBlocked]
+    [db, matchState, history, record, explainRefusal, t, scoringBlocked]
   );
 
   const onSubstitutionRecorded = useCallback(
@@ -478,6 +495,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
               : t("matches.toast.substitutionRecordedDesc"),
         });
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to record substitution:", error);
         toast({
           variant: "destructive",
@@ -486,7 +504,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState, history, record, teamPlayerById, t, scoringBlocked]
+    [db, matchState, history, record, explainRefusal, teamPlayerById, t, scoringBlocked]
   );
 
   // Late players (an existing team member joins the match in progress). `requestLatePlayer` opens the
@@ -525,11 +543,12 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         toast({ title: t("live.latePlayer.added", { name: player.name }) });
         closeLatePlayer(player);
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to add a late player:", error);
         toast({ variant: "destructive", title: t("live.latePlayer.addError") });
       }
     },
-    [db, scoringBlocked, matchState, managedTeam, matchId, record, t, closeLatePlayer]
+    [db, scoringBlocked, matchState, managedTeam, matchId, record, explainRefusal, t, closeLatePlayer]
   );
   const onAddLatePlayer = scoringBlocked ? undefined : requestLatePlayer;
   // Scoring got blocked (claim lost, refresh) with the picker open: taps would silently do nothing, so close
@@ -545,10 +564,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const onEventRecorded = useCallback(
     async (event: Event) => {
       if (!db || scoringBlocked) return false;
-      await record(matchState, () => db.events.insert(event));
-      return true;
+      try {
+        await record(matchState, () => db.events.insert(event));
+        return true;
+      } catch (error) {
+        if (await explainRefusal(error)) return false;
+        throw error;
+      }
     },
-    [db, matchState, record, scoringBlocked]
+    [db, matchState, record, explainRefusal, scoringBlocked]
   );
 
   const onPlayerStatRecorded = useCallback(
@@ -564,6 +588,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
           onMatchCompleted();
         }
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to record stat:", error);
         toast({
           variant: "destructive",
@@ -572,7 +597,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState, history, record, t, scoringBlocked]
+    [db, matchState, history, record, explainRefusal, t, scoringBlocked]
   );
 
   const onPointRecorded = useCallback(
@@ -590,6 +615,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
           onMatchCompleted();
         }
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to record point:", error);
         toast({
           variant: "destructive",
@@ -598,7 +624,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState, managedTeam?.id, history, record, t, scoringBlocked]
+    [db, matchState, managedTeam?.id, history, record, explainRefusal, t, scoringBlocked]
   );
 
   const onMatchCompleted = () => {
@@ -625,6 +651,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       // Compact: the user checks the score right after an undo.
       toast({ variant: "compact", title: t("live.actionUndone") });
     } catch (error) {
+      if (await explainRefusal(error)) return;
       console.error("Failed to undo action:", error);
       toast({
         variant: "destructive",
@@ -828,7 +855,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         </Alert>
       );
     }
-    if (lost) return <TakenOverBanner holder={tracked.lostTo} onTakeBack={() => void takeScoring()} />;
+    if (lost) return <TakenOverBanner matchId={matchId} holder={tracked.lostTo} onTakeBack={() => void takeScoring()} />;
     if (claimPrompt) return null;
 
     if (!matchState.currentSet || matchState.currentSet.status === "completed") {
