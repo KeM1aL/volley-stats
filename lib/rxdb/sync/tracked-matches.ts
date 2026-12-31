@@ -2,15 +2,31 @@ import type { LocalDatabase } from "../collections";
 import { map, type Observable } from "rxjs";
 import type { ScorerInfo } from "./scorer-claim";
 
-export type ClaimState = "held" | "pending-force" | "lost";
+/**
+ * This device's right to score a match:
+ * - `held`: the server named this device, and the match was read from the server since;
+ * - `pending-force`: scored without reaching the server (the name is the stored value of older versions, which
+ *   forced the claim here). Settled with the server's record before anything is uploaded;
+ * - `settling`: one of the two records is replacing the other on this device;
+ * - `lost`: another device scores the match, this one only shows it.
+ */
+export type ClaimState = "held" | "pending-force" | "settling" | "lost";
 
 /** A match this device syncs (it opened it), shared by every tab. */
 export interface TrackedMatch {
   userId: string;
-  /** null: never claimed (e.g. seeded by the upgrade); pushes are not gated. */
+  /** null: never claimed (just opened, or seeded by the upgrade): read-only, but its unsent rows upload. */
   claim: ClaimState | null;
   lastOpenedAt: string;
   lostTo: ScorerInfo | null;
+}
+
+/**
+ * The one rule on writing match data, checked by the hooks every local write goes through. A match this device doesn't
+ * track isn't shared with another device.
+ */
+export function mayWriteMatch(entry: TrackedMatch | null): boolean {
+  return !entry || entry.claim === "held" || entry.claim === "pending-force";
 }
 
 export type TrackedMatchMap = Record<string, TrackedMatch>;

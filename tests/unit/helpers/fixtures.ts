@@ -15,6 +15,17 @@ export function seedTeams(server: FakeSupabaseServer): void {
   server.seed("team_members", { id: PLAYER_ID, team_id: HOME_TEAM_ID, name: "Player 7", number: 7, role: "player" });
 }
 
+export const aFormat = (id = FORMAT_ID) => ({
+  id,
+  description: "Test",
+  format: "6x6" as const,
+  sets_to_win: 3,
+  rotation: true,
+  point_by_set: 25,
+  point_final_set: 15,
+  decisive_point: false,
+});
+
 export function seedServerMatch(server: FakeSupabaseServer, overrides: Record<string, unknown> = {}): string {
   const id = randomUUID();
   server.seed("matches", {

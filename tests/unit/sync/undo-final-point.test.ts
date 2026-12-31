@@ -30,7 +30,7 @@ describe("undoing the point that ended an uploaded match", () => {
     device = await suite.device();
     db = device.db as unknown as VolleyballDatabase;
     await device.signIn();
-    await device.openMatch(suite.matchId());
+    await device.scoreMatch(suite.matchId());
     set = (await device.startSet(suite.matchId(), {
       home_score: 24,
       away_score: 23,

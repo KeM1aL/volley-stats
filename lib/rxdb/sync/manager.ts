@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BehaviorSubject, combineLatest, distinctUntilChanged, filter, firstValueFrom, map, merge, of, timeout, type Observable, type Subscription } from "rxjs";
 import type { RxCollection } from "rxdb";
+import type { MatchState } from "@/lib/commands/command";
+import { readScoreState, showsStoredScore } from "@/lib/matches/live-score-state";
 import type { User } from "@/lib/types";
 import type { LocalDatabase } from "../collections";
 import type { ClaimCheck } from "./dependencies";
@@ -11,8 +13,8 @@ import { ReferenceSync } from "./reference-sync";
 import { claimMatchScorer, getMatchScorer, isClaimForbidden, type ClaimResult, type ScorerInfo } from "./scorer-claim";
 import { SyncStates } from "./sync-state";
 import { applyDiscardPlan, discardSupersededChanges, planRejectedDiscard, type DiscardPlan } from "./take-back";
-import { DiscardBlockedError } from "./errors";
-import { TRACKED_MATCH_TTL_MS, TrackedMatches, type TrackedMatch, type TrackedMatchMap } from "./tracked-matches";
+import { DiscardBlockedError, WriteRefusedError } from "./errors";
+import { mayWriteMatch, TRACKED_MATCH_TTL_MS, TrackedMatches, type TrackedMatch, type TrackedMatchMap } from "./tracked-matches";
 import type { ReferenceCollectionName, SyncUser } from "./types";
 import { runSyncUpgrade } from "./upgrade";
 
@@ -83,6 +85,7 @@ export class SyncManager {
   private trackedSubscription: Subscription | null = null;
   private readonly platformSubscriptions: Subscription[];
   private queue: Promise<unknown> = Promise.resolve();
+  private recording: Promise<unknown> = Promise.resolve();
   /** Lost matches being aligned with the server for pruning (outside the lifecycle queue). */
   private readonly pruning = new Map<string, { cancel: () => void }>();
   private readonly deviceId: Promise<string>;
@@ -93,6 +96,7 @@ export class SyncManager {
     this.tracked = new TrackedMatches(options.db);
     this.syncStates = new SyncStates(options.db);
     this.pendingChanges = options.pending;
+    options.pending.mayWrite = async (matchId) => mayWriteMatch(await this.tracked.entry(matchId));
     this.reference = new ReferenceSync({
       db: options.db,
       client: options.client,
@@ -180,6 +184,21 @@ export class SyncManager {
       return true;
     }
     return this.syncStates.waitForSynced(matchId, timeoutMs, this.whenDestroyed$);
+  }
+
+  /**
+   * Records an action computed from the match as `displayed`. The one way for a screen to write match data: throws
+   * WriteRefusedError, having written nothing, when this device may not score the match or when the screen is behind
+   * the match stored here. Losing scoring, or replacing the match by another record, waits for the action to be
+   * written, so it is always whole.
+   */
+  record<T>(matchId: string, displayed: MatchState, write: () => Promise<T>): Promise<T> {
+    return this.exclusively(async () => {
+      if (!mayWriteMatch(await this.tracked.entry(matchId))) throw new WriteRefusedError("scoring-moved");
+      const stored = await readScoreState(this.options.db, matchId);
+      if (!stored || !showsStoredScore(displayed, stored)) throw new WriteRefusedError("screen-behind");
+      return write();
+    });
   }
 
   retryRejected(matchId?: string): Promise<number> {
@@ -678,10 +697,23 @@ export class SyncManager {
     await this.markLost(matchId, holder);
   }
 
-  private async markLost(matchId: string, holder: ScorerInfo | null): Promise<void> {
-    if ((await this.tracked.entry(matchId))?.claim === "lost") return;
-    await this.pendingChanges.supersedeMatch(matchId);
-    await this.tracked.setClaim(matchId, "lost", holder);
+  private markLost(matchId: string, holder: ScorerInfo | null): Promise<void> {
+    return this.exclusively(async () => {
+      if ((await this.tracked.entry(matchId))?.claim === "lost") return;
+      // The claim first: from then on nothing can be written, so no unsent row is missed.
+      await this.tracked.setClaim(matchId, "lost", holder);
+      await this.pendingChanges.supersedeMatch(matchId);
+    });
+  }
+
+  /**
+   * One at a time within this tab: an action being recorded, or a change of who may record. Never held during a
+   * request (an action would wait for the server), and taken inside the lifecycle queue, never the other way round.
+   */
+  private exclusively<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.recording.then(task, task);
+    this.recording = run.catch(() => undefined);
+    return run;
   }
 
   /** Serializes lifecycle changes within this tab. */

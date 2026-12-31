@@ -15,7 +15,7 @@ describe("SyncManager lifecycle", () => {
   it("keeps every score update of a set, online and offline (root cause 1)", async () => {
     const d = await suite.device();
     await d.signIn();
-    expect(await d.openMatch(suite.matchId())).toBe(true);
+    await d.scoreMatch(suite.matchId());
     const set = await d.startSet(suite.matchId());
     for (let n = 1; n <= 5; n++) await d.recordPoint(suite.matchId(), set.id, n);
     d.goOffline();
@@ -29,7 +29,7 @@ describe("SyncManager lifecycle", () => {
   it("keeps uploading after the profile is refreshed for the same user (root cause 2)", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
@@ -74,7 +74,7 @@ describe("SyncManager lifecycle", () => {
   it("restarts the reference replications but keeps the match replications when the memberships of the user change", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     await d.manager.awaitMatchInSync(suite.matchId());
     const cancel = vi.spyOn(MatchSync.prototype, "cancel");
     const start = vi.spyOn(MatchSync.prototype, "start");
@@ -108,7 +108,7 @@ describe("SyncManager lifecycle", () => {
   it("uploads data recorded before the app was closed, without reopening the match (root cause 3)", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     for (let n = 1; n <= 3; n++) await d.recordPoint(suite.matchId(), set.id, n);
@@ -122,7 +122,7 @@ describe("SyncManager lifecycle", () => {
   it("finishes uploading when the app was closed offline between a row's pending mark and its write", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
     await d.settle(suite.matchId()); // the set is on the server: its late insert would restart the grace below
@@ -150,8 +150,7 @@ describe("SyncManager lifecycle", () => {
   it("uploads what was scored before the session was renewed, and nothing earlier", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
-    await d.manager.claimMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     const set = await d.startSet(suite.matchId());
     await d.settle(suite.matchId());
     // Reopened with an expired token: the saved profile is on screen, the server answers, no session yet.
@@ -173,7 +172,7 @@ describe("SyncManager lifecycle", () => {
   it("survives repeated connection drops while scoring (root cause 4)", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     const set = await d.startSet(suite.matchId());
     for (let n = 1; n <= 6; n++) {
       if (n % 2 === 1) d.goOffline();
@@ -192,6 +191,7 @@ describe("SyncManager lifecycle", () => {
     const otherTab = new TrackedMatches(d.db); // another tab shares the device database
     await otherTab.track(suite.matchId(), USER_ID);
     await waitFor(() => d.manager.isTracking(suite.matchId()), { message: "the leader tracks the match" });
+    await d.manager.claimMatch(suite.matchId());
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
     await d.settle(suite.matchId());
@@ -201,7 +201,7 @@ describe("SyncManager lifecycle", () => {
   it("uploads 150 points (3 sets) recorded offline", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     for (let setNumber = 1; setNumber <= 3; setNumber++) {
       const set = await d.startSet(suite.matchId(), { set_number: setNumber });
@@ -216,7 +216,7 @@ describe("SyncManager lifecycle", () => {
   it("finishes uploading after the app is closed in the middle of a push", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     for (let n = 1; n <= 30; n++) await d.recordPoint(suite.matchId(), set.id, n);
@@ -234,7 +234,7 @@ describe("SyncManager lifecycle", () => {
   it("names a player deleted on the server and uploads the rest", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
@@ -252,7 +252,7 @@ describe("SyncManager lifecycle", () => {
   it("rejects the rows of a rejected set with a reason, and retry uploads all of them", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     suite.server().denyWrites("sets", () => true);
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
@@ -273,7 +273,7 @@ describe("SyncManager lifecycle", () => {
   it("ends undo and redo made offline with the right server state", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     const { point } = await d.recordPoint(suite.matchId(), set.id, 1);
@@ -290,7 +290,7 @@ describe("SyncManager lifecycle", () => {
   it("re-sends a rejected removal when it is retried", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     const set = await d.startSet(suite.matchId());
     const { point } = await d.recordPoint(suite.matchId(), set.id, 1);
     await d.settle(suite.matchId());
@@ -310,7 +310,7 @@ describe("SyncManager lifecycle", () => {
   it("never shows a point inserted and undone before its first upload as live on the server", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     const { point } = await d.recordPoint(suite.matchId(), set.id, 1);
@@ -416,6 +416,7 @@ describe("SyncManager lifecycle", () => {
       await d.signIn();
       expect(failed).toBe(true);
       await waitFor(() => d.manager.isTracking(suite.matchId()), { message: "the match is tracked" });
+      await d.manager.claimMatch(suite.matchId());
       const set = await d.startSet(suite.matchId());
       await d.recordPoint(suite.matchId(), set.id, 1);
       await d.settle(suite.matchId());
@@ -441,7 +442,7 @@ describe("SyncManager lifecycle", () => {
   it("reports a refresh that can't finish in time", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     await d.startSet(suite.matchId());
     expect(await d.manager.refreshMatch(suite.matchId(), 200)).toBe(false);
@@ -467,7 +468,7 @@ describe("SyncManager lifecycle", () => {
     it("keeps a match with a pending change tracked", async () => {
       const d = await suite.device();
       await d.signIn();
-      await d.openMatch(suite.matchId());
+      await d.scoreMatch(suite.matchId());
       d.goOffline();
       const set = await d.startSet(suite.matchId());
       await d.recordPoint(suite.matchId(), set.id, 1);

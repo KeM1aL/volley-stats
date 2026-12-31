@@ -134,9 +134,9 @@ describe("SyncManager upgrade", () => {
     const tracked = new TrackedMatches(d.db);
     const longAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
     const otherMatchId = seedServerMatch(suite.server());
+    await d.db.sets.insert(aSet(otherMatchId) as any); // unsent: this match must stay tracked
     await tracked.track(suite.matchId(), USER_ID, longAgo);
     await tracked.track(otherMatchId, USER_ID, longAgo);
-    await d.db.sets.insert(aSet(otherMatchId) as any); // unsent: this match must stay tracked
     d.goOffline();
     await d.signIn();
     expect(await tracked.entry(suite.matchId())).toBeNull();

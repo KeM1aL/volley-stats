@@ -142,6 +142,8 @@ describe("scoring device claim", () => {
     await a.openMatch(matchId);
     a.goOffline();
     await a.manager.claimMatchOffline(matchId);
+    const set = await a.startSet(matchId);
+    await a.recordPoint(matchId, set.id, 1);
     // One replication's read of the entry ("pending-force") is held back until another replication's
     // claim has landed, and only then answers: it must not force a second claim.
     const entry = a.manager.tracked.entry.bind(a.manager.tracked);
@@ -157,8 +159,6 @@ describe("scoring device claim", () => {
       return read;
     });
     try {
-      const set = await a.startSet(matchId);
-      await a.recordPoint(matchId, set.id, 1);
       await waitFor(() => held, { message: "a replication reads the entry" });
       const logStart = server.log.length;
       a.goOnline();

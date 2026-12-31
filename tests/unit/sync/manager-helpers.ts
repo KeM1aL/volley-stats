@@ -81,13 +81,13 @@ export async function leaveRescuableMatch(d: TestDevice, id: string) {
 
 /** A match this device lost: tracked as lost with one superseded change (two with `withPoint`). Offline, so nothing is pruned or checked yet. */
 export async function leaveLostMatch(d: TestDevice, id: string, openedAt: string, withPoint = false) {
-  const tracked = new TrackedMatches(d.db);
-  await tracked.track(id, USER_ID, openedAt);
-  await tracked.setClaim(id, "lost", null);
   const set = aSet(id);
   await d.db.sets.insert(set as any);
   const point = aScorePoint(id, set.id, 1);
   if (withPoint) await d.db.score_points.insert(point as any);
+  const tracked = new TrackedMatches(d.db);
+  await tracked.track(id, USER_ID, openedAt);
+  await tracked.setClaim(id, "lost", null);
   await d.pending.supersedeMatch(id);
   return { tracked, set, point };
 }

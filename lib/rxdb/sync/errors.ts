@@ -79,3 +79,15 @@ export class DiscardBlockedError extends Error {
     this.name = "DiscardBlockedError";
   }
 }
+
+/**
+ * An action was not recorded, and nothing changed on this device: `scoring-moved` this device may not write the match
+ * now (another one scores it, or scoring was not obtained yet); `screen-behind` the screen shows an older score than
+ * the one stored here.
+ */
+export class WriteRefusedError extends Error {
+  constructor(readonly reason: "scoring-moved" | "screen-behind") {
+    super(reason === "scoring-moved" ? "this device may not write the match" : "the screen is behind the stored match");
+    this.name = "WriteRefusedError";
+  }
+}

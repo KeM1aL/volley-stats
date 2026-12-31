@@ -37,11 +37,11 @@ describe("SyncManager: a lost match nobody takes back", () => {
   it("is replaced by the server's version of a superseded row", async () => {
     const d = await suite.device();
     const onServer = suite.server().seed("sets", aSet(suite.matchId(), { home_score: 7 }));
+    const { _deleted, ...doc } = pickSchemaFields(onServer, d.db.sets.schema.jsonSchema.properties as Record<string, unknown>);
+    await d.db.sets.insert({ ...doc, home_score: 2 } as any);
     const tracked = new TrackedMatches(d.db);
     await tracked.track(suite.matchId(), USER_ID, daysAgo(15));
     await tracked.setClaim(suite.matchId(), "lost", null);
-    const { _deleted, ...doc } = pickSchemaFields(onServer, d.db.sets.schema.jsonSchema.properties as Record<string, unknown>);
-    await d.db.sets.insert({ ...doc, home_score: 2 } as any);
     await d.pending.supersedeMatch(suite.matchId());
     await d.signIn();
     await waitFor(async () => (await tracked.entry(suite.matchId())) === null, { message: "the lost match is pruned" });
@@ -155,8 +155,9 @@ describe("SyncManager: a lost match nobody takes back", () => {
   it("is kept when something of it is still unsent", async () => {
     const d = await suite.device();
     const { tracked } = await leaveLostMatch(d, suite.matchId(), daysAgo(15));
+    // Left by an older version, which could still write after the loss.
     const unsent = aSet(suite.matchId(), { set_number: 2 });
-    await d.db.sets.insert(unsent as any); // written after the loss: its entry is pending
+    await d.pending.markPending("sets", unsent, { insert: true });
     expect((await d.pending.get("sets", unsent.id))?.status).toBe("pending");
     d.goOffline();
     await d.signIn();

@@ -11,7 +11,7 @@ describe("SyncManager accounts", () => {
   it("keeps the data after sign-out and uploads it when the same user signs back in", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
@@ -27,7 +27,7 @@ describe("SyncManager accounts", () => {
   it("does not upload another account's data", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
@@ -41,7 +41,7 @@ describe("SyncManager accounts", () => {
   it("does not hand another account's unsent match to the account that opens it", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
@@ -61,7 +61,7 @@ describe("SyncManager accounts", () => {
   it("hands a match to the account that opens it once nothing of it is unsent", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
     await d.settle(suite.matchId());
@@ -75,7 +75,7 @@ describe("SyncManager accounts", () => {
   it("continues after the access token expired during a long offline period", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);
@@ -90,7 +90,7 @@ describe("SyncManager accounts", () => {
   it("continues after requests went out with the anon key (session lost, RLS answers 401)", async () => {
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(suite.matchId());
+    await d.scoreMatch(suite.matchId());
     d.goOffline();
     const set = await d.startSet(suite.matchId());
     await d.recordPoint(suite.matchId(), set.id, 1);

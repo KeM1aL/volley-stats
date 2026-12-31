@@ -1,4 +1,6 @@
 import { expect } from "vitest";
+import type { MatchState } from "@/lib/commands/command";
+import { readScoreState } from "@/lib/matches/live-score-state";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
 import { docsEqual } from "@/lib/rxdb/sync/conflict-handler";
 import { pickSchemaFields } from "@/lib/rxdb/sync/helper";
@@ -7,7 +9,7 @@ import type { PendingChanges } from "@/lib/rxdb/sync/pending-changes";
 import { MATCH_COLLECTIONS, type SyncUser } from "@/lib/rxdb/sync/types";
 import type { FakeSupabaseServer } from "../fakes/fake-supabase";
 import { createFakePlatform } from "./fake-platform";
-import { aPlayerStat, aScorePoint, aSet, HOME_TEAM_ID, USER_ID } from "./fixtures";
+import { aFormat, aPlayerStat, aScorePoint, aSet, HOME_TEAM_ID, USER_ID } from "./fixtures";
 import { createTestDb } from "./test-db";
 import { waitFor } from "./wait";
 
@@ -75,6 +77,30 @@ export class TestDevice {
 
   openMatch(matchId: string): Promise<boolean> {
     return this.manager.syncMatch(matchId, 5000);
+  }
+
+  /** Opens the match and gets scoring, as the live page does: only then may this device write it. */
+  async scoreMatch(matchId: string): Promise<void> {
+    await this.openMatch(matchId);
+    await this.manager.claimMatch(matchId);
+  }
+
+  /** What the live page shows after loading the match. */
+  async screen(matchId: string): Promise<MatchState> {
+    const { match, sets, lastSetPoints } = (await readScoreState(this.db, matchId))!;
+    const currentSet = sets.at(-1) ?? null;
+    return {
+      match: { ...match, match_formats: aFormat() },
+      currentSet,
+      sets,
+      setPoints: lastSetPoints,
+      points: lastSetPoints,
+      setStats: [],
+      stats: [],
+      setEvents: [],
+      events: [],
+      score: { home: currentSet?.home_score ?? 0, away: currentSet?.away_score ?? 0 },
+    };
   }
 
   async startSet(matchId: string, overrides: Record<string, unknown> = {}) {
