@@ -460,7 +460,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
    */
   const reopenMatch = async (isWanted: () => boolean) => {
     if (!db) return;
-    const state = await resumeInterruptedMatch(db, matchId, isWanted);
+    // Another device may have taken scoring over during the wait. Its changes would then lose to this one on a take-back.
+    const mayWrite = async () => (await db.syncManager.tracked.entry(matchId))?.claim !== "lost" && isWanted();
+    const state = await resumeInterruptedMatch(db, matchId, mayWrite);
     if (!state?.match) return;
     if (managedTeam) showPlayers(await readAvailablePlayers(db, state.match, managedTeam.id));
     setMatchState(state);

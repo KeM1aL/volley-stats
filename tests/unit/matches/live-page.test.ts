@@ -255,12 +255,45 @@ describe("the live page and an interrupted match", () => {
     expect(serverMatch().status).toBe(status);
   });
 
-  it("cancelling the claim prompt leaves it interrupted, even if the server says yes later", async () => {
+  it("losing scoring while the server doesn't answer leaves the match to the other device", async () => {
+    await twoNil("completed");
+    await device.manager.claimMatch(suite.matchId());
+    await open("interrupted");
+    suite.server().setScorer(suite.matchId(), scoredElsewhere);
+    suite.server().editAsWebsite("matches", suite.matchId(), { home_score: 2 });
+    suite.server().hang(CLAIM);
+    shown.get("interrupted")!.onResume();
+    await waitFor(() => suite.server().hungCount === 1);
+    await device.manager.checkClaims(); // back to the foreground
+    await waitFor(() => shown.get("interrupted")!.blocked && !shown.get("interrupted")!.resuming, { message: "the end of the wait" });
+    expect((await localMatch()).status).toBe("completed");
+
+    suite.server().releaseHung();
+    await device.manager.takeBackMatch(suite.matchId());
+    await device.settle(suite.matchId());
+    expect(serverMatch()).toMatchObject({ status: "completed", home_score: 2 });
+  });
+
+  it("scoring the server just gave: resumes from what the server has", async () => {
+    await twoNil("completed");
+    await open("interrupted");
+    suite.server().seed("score_points", aScorePoint(suite.matchId(), setId, 3, { home_score: 3 }));
+    suite.server().editAsWebsite("sets", setId, { home_score: 3 });
+    shown.get("interrupted")!.onResume();
+    await appears("tracker");
+    expect(trackerScore()).toEqual({ home: 3, away: 0 });
+  });
+
+  it.each([
+    ["yes", false],
+    ["that another device scores it", true],
+  ])("cancelling the claim prompt leaves it interrupted, even if the server says %s later", async (_answer, taken) => {
     await twoNil("completed");
     await open("interrupted");
     suite.server().hang(CLAIM);
     shown.get("interrupted")!.onResume();
     await asked();
+    if (taken) suite.server().setScorer(suite.matchId(), scoredElsewhere);
     shown.get("claimDialog")!.onCancel();
     suite.server().releaseHung();
     await staysInterrupted();
