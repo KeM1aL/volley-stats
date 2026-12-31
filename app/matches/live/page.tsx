@@ -107,7 +107,7 @@ const initialMatchState: MatchState = {
 async function askToScore(syncManager: SyncManager, matchId: string): Promise<ClaimAnswer> {
   try {
     const result = await syncManager.claimMatch(matchId);
-    return result.claimed ? { kind: "claimed" } : { kind: "taken", holder: result.holder };
+    return result.claimed ? { kind: "claimed" } : { kind: "taken", holder: result.holder, personDecides: result.personDecides };
   } catch (error) {
     if (isClaimForbidden(error)) return { kind: "forbidden" };
     console.warn("Could not check who scores this match, continuing as offline:", error);

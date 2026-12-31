@@ -9,7 +9,7 @@ import type { PendingChanges } from "@/lib/rxdb/sync/pending-changes";
 import { MATCH_COLLECTIONS, type SyncUser } from "@/lib/rxdb/sync/types";
 import type { FakeSupabaseServer } from "../fakes/fake-supabase";
 import { createFakePlatform } from "./fake-platform";
-import { aFormat, aPlayerStat, aScorePoint, aSet, HOME_TEAM_ID, USER_ID } from "./fixtures";
+import { aFormat, aPlayerStat, aScorePoint, aSet, evenScore, HOME_TEAM_ID, USER_ID } from "./fixtures";
 import { createTestDb } from "./test-db";
 import { waitFor } from "./wait";
 
@@ -51,8 +51,6 @@ export class TestDevice {
       pending: this.pending,
       waitForLeadership: false,
       retryTime: 50,
-      stillRecordMs: 100,
-      stillRecordLimitMs: 1000,
       ...this.syncOptions,
     });
   }
@@ -107,6 +105,30 @@ export class TestDevice {
     await this.db.score_points.insert(point as any);
     await this.db.sets.findOne(setId).update({ $set: { home_score: pointNumber } });
     return { stat, point };
+  }
+
+  /**
+   * One more point of a set nobody wins: the sides score in turn. Written like recordPoint, with the score of both.
+   */
+  async recordRally(matchId: string, setId: string, pointNumber: number) {
+    const score = evenScore(pointNumber);
+    const stat = aPlayerStat(matchId, setId);
+    await this.db.player_stats.insert(stat as any);
+    const point = aScorePoint(matchId, setId, pointNumber, { player_stat_id: stat.id, ...score });
+    await this.db.score_points.insert(point as any);
+    await this.db.sets.findOne(setId).update({ $set: score });
+    return { stat, point };
+  }
+
+  /** A record of several sets: how many rallies each has. Returns the sets' ids. */
+  async recordSets(matchId: string, rallies: number[]): Promise<string[]> {
+    const ids: string[] = [];
+    for (const [index, count] of rallies.entries()) {
+      const set = await this.startSet(matchId, { set_number: index + 1 });
+      for (let n = 1; n <= count; n++) await this.recordRally(matchId, set.id, n);
+      ids.push(set.id);
+    }
+    return ids;
   }
 
   /** Waits until nothing of the match is pending and its replications are in sync. */

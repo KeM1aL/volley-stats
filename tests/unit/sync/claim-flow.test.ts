@@ -60,6 +60,14 @@ describe("promptAfterClaim", () => {
     expect(promptAfterClaim(taken, null, "settling")).toBeNull();
   });
 
+  it("asks when this device no longer takes scoring by itself for its record", () => {
+    const left: ClaimAnswer = { kind: "taken", holder, personDecides: true };
+    expect(promptAfterClaim(left, null, "pending-force")).toEqual({ kind: "taken", holder });
+    // Settled or lost since that answer.
+    expect(promptAfterClaim(left, null, "held")).toBeNull();
+    expect(promptAfterClaim(left, null, "lost")).toBeNull();
+  });
+
   it("leaves a match known to be lost to its banner", () => {
     expect(promptAfterClaim(taken, null, "lost")).toBeNull();
   });

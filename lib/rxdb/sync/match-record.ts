@@ -40,48 +40,92 @@ export function changedElsewhere(
   });
 }
 
+/** How far a record goes. */
+export interface Completeness {
+  won: boolean;
+  rallies: number;
+}
+
+/** Strictly: a match won beats one that isn't, then the most rallies played. */
+export const goesFurther = (a: Completeness, b: Completeness): boolean =>
+  a.won === b.won ? a.rallies > b.rallies : a.won;
+
+/** `rules` null: the format isn't on this device, only the rallies count. */
+export function completeness(record: MatchRecord, other: MatchRecord, rules: ScoringRules | null): Completeness {
+  const sets = playedSets(record, other);
+  return { won: rules !== null && isWon(sets, rules), rallies: rallies(sets) };
+}
+
 /**
- * Whether the record on this device replaces the server's: a match won beats one that isn't, then the most rallies
- * played. The server's stays on a tie. `rules` null: the format isn't on this device, only the rallies count.
+ * The record that the server's rows make, whatever request a replacement stopped after (`uploadsFor`, settlement.ts).
+ * All the points change hands in one request, so they are always those of one record; the sets follow. Until then:
+ * - a set of the new record is still marked deleted, and has live points written after it. An undo does the opposite:
+ *   the set is removed after its points were uploaded;
+ * - a set of the replaced record is still there without its points.
+ * And at any time, a removed set can have statistics and events left of the record that is not the server's.
+ * `server`: the rows as the server returns them, with `_modified`.
  */
-export function isMoreComplete(here: MatchRecord, server: MatchRecord, rules: ScoringRules | null): boolean {
-  const theirs = withoutCutUpload(server, here);
-  const mySets = playedSets(here, theirs);
-  const theirSets = playedSets(theirs, here);
-  if (rules) {
-    const won = isWon(mySets, rules);
-    if (won !== isWon(theirSets, rules)) return won;
+export function wholeRecord(server: MatchRecord, rules: ScoringRules | null): MatchRecord {
+  const pointsBySet = new Map<string, WithDeleted<any>[]>();
+  for (const point of server.score_points) {
+    pointsBySet.set(point.set_id, [...(pointsBySet.get(point.set_id) ?? []), point]);
   }
-  return rallies(mySets) > rallies(theirSets);
-}
-
-/**
- * The server's record without what this device uploaded of its own over it. When this device's record replaces the
- * other one, the other's rows are first removed here, keeping the time of the server's version (an undo moves it). Such
- * rows still live on the server mean that the upload was cut: the server then has points of both records, which counted
- * together would look like a longer match than either device recorded. From the first replaced point on, the points
- * that are also on this device are its own.
- */
-function withoutCutUpload(server: MatchRecord, here: MatchRecord): MatchRecord {
-  const setNumbers = new Map(server.sets.map((set) => [set.id, set.set_number as number]));
-  const position = (point: WithDeleted<any>) => (setNumbers.get(point.set_id) ?? 0) * POINTS_PER_SET + point.point_number;
-  const replaced = (table: "sets" | "score_points") => {
-    const local = byId(here[table]);
-    return server[table].filter((row) => {
-      const mine = local.get(row.id);
-      return !row._deleted && mine?._deleted && isoToMicros(mine.updated_at) === isoToMicros(row.updated_at);
-    });
+  const pointsOf = (set: WithDeleted<any>) => pointsBySet.get(set.id) ?? [];
+  const writtenAt = (row: WithDeleted<any>) => isoToMicros(row._modified) ?? 0;
+  const isHidden = (set: WithDeleted<any>) =>
+    set._deleted && pointsOf(set).some((point) => !point._deleted && writtenAt(point) > writtenAt(set));
+  const hidden = server.sets.filter(isHidden);
+  const hiddenNumbers = new Set(hidden.map((set) => set.set_number));
+  const isEmptied = (set: WithDeleted<any>) =>
+    !set._deleted &&
+    pointsOf(set).every((point) => point._deleted) &&
+    (hiddenNumbers.has(set.set_number) || (pointsOf(set).length > 0 && set.home_score + set.away_score > 0));
+  const setsChange = hidden.length > 0 || server.sets.some(isEmptied);
+  const sets = server.sets.map((set) => {
+    if (hidden.includes(set)) return { ...set, _deleted: false };
+    return isEmptied(set) ? { ...set, _deleted: true } : set;
+  });
+  const kept = new Set(sets.filter((set) => !set._deleted).map((set) => set.id));
+  const isLeft = (row: WithDeleted<any>) => !row._deleted && !!row.set_id && !kept.has(row.set_id);
+  const tables = [server.player_stats, server.score_points, server.events];
+  if (!setsChange && !tables.some((rows) => rows.some(isLeft))) return server;
+  const ofKeptSets = (rows: WithDeleted<any>[]) => rows.map((row) => (isLeft(row) ? { ...row, _deleted: true } : row));
+  const record: MatchRecord = {
+    matches: server.matches,
+    sets,
+    player_stats: ofKeptSets(server.player_stats),
+    score_points: ofKeptSets(server.score_points),
+    events: ofKeptSets(server.events),
   };
-  const firstReplaced = Math.min(
-    ...replaced("sets").map((set) => set.set_number * POINTS_PER_SET),
-    ...replaced("score_points").map(position)
-  );
-  const mine = byId(here.score_points.filter((point) => !point._deleted));
-  return { ...server, score_points: server.score_points.filter((point) => !mine.has(point.id) || position(point) < firstReplaced) };
+  return rules && setsChange ? withScoresOfPoints(record, rules) : record;
 }
 
-/** More than any set can have, to order points across the sets. */
-const POINTS_PER_SET = 1000;
+/** The set rows and the match row may still be those of the replaced record: their scores follow from the points. */
+function withScoresOfPoints(record: MatchRecord, rules: ScoringRules): MatchRecord {
+  const now = new Date().toISOString();
+  const changed = (row: WithDeleted<any>, patch: object) =>
+    docsEqual({ ...row, ...patch }, row) ? row : { ...row, ...patch, updated_at: now };
+  const played = playedSets(record, { ...record, sets: [], score_points: [] });
+  const winners = played.map((set) => winnerOf(set, rules));
+  const won = (side: "home" | "away") => winners.filter((winner) => winner === side).length;
+  return {
+    ...record,
+    sets: record.sets.map((set) => {
+      const index = played.findIndex((candidate) => candidate.rows.includes(set));
+      const last = played[index]?.points.reduce((a, b) => (b.point_number > a.point_number ? b : a), played[index].points[0]);
+      if (!last) return set;
+      const { home_score, away_score } = last;
+      return changed(set, { home_score, away_score, status: winners[index] ? "completed" : "live" });
+    }),
+    matches: record.matches.map((match) =>
+      changed(match, {
+        home_score: won("home"),
+        away_score: won("away"),
+        status: isWon(played, rules) ? "completed" : "live",
+      })
+    ),
+  };
+}
 
 interface PlayedSet {
   number: number;

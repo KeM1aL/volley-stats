@@ -64,6 +64,9 @@ export function aSet(matchId: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** The score after this many rallies of a set the sides win in turn: nobody ever wins it. */
+export const evenScore = (rallies: number) => ({ home_score: Math.ceil(rallies / 2), away_score: Math.floor(rallies / 2) });
+
 export function aPlayerStat(matchId: string, setId: string, overrides: Record<string, unknown> = {}) {
   const t = nowIso();
   return {

@@ -4,8 +4,12 @@ import type { ClaimState } from "./tracked-matches";
 /** What the live page asks before scoring (components/sync/scorer-claim-dialog.tsx). */
 export type ClaimPrompt = { kind: "taken"; holder: ScorerInfo } | { kind: "offline" } | { kind: "forbidden" };
 
-/** What came of asking the server for scoring, without forcing it. */
-export type ClaimAnswer = Exclude<ClaimPrompt, { kind: "offline" }> | { kind: "claimed" } | { kind: "unreachable" };
+/** What came of asking the server for scoring, without forcing it. `personDecides`: see ClaimResult. */
+export type ClaimAnswer =
+  | { kind: "taken"; holder: ScorerInfo; personDecides?: true }
+  | { kind: "forbidden" }
+  | { kind: "claimed" }
+  | { kind: "unreachable" };
 
 /** What the live page does after it took scoring from another device. */
 export type ClaimFollowUp =
@@ -13,7 +17,7 @@ export type ClaimFollowUp =
   | "not-claimed"
   /** Scoring is ours but the server's match couldn't be read: scoring stays blocked. */
   | "refresh-failed"
-  /** Scoring is ours and the match on this device is settled: show it. */
+  /** Scoring is ours and the match on this device is the one to go on with: show it. */
   | "reload";
 
 /**
@@ -27,7 +31,8 @@ export function offlineConfirmFollowUp(claim: ClaimState | null | undefined): "n
 /**
  * The prompt once the server answered. The page may have stopped waiting for it (it opened as if offline). `claim`: this
  * device's claim now. Another device holding the match is only a question for a device that has no claim: a lost one
- * shows a banner, and any other means that the person already chose to score here.
+ * shows a banner, and any other means that the person already chose to score here. Unless this device no longer takes
+ * scoring by itself for the record it made without the server (`personDecides`).
  */
 export function promptAfterClaim(
   answer: ClaimAnswer,
@@ -42,6 +47,7 @@ export function promptAfterClaim(
     case "forbidden":
       return answer;
     case "taken":
-      return claim ? current : answer;
+      if (claim && !(answer.personDecides && claim === "pending-force")) return current;
+      return { kind: "taken", holder: answer.holder };
   }
 }

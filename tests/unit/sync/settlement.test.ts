@@ -97,7 +97,7 @@ describe("settling a match", () => {
       for (const [table, id] of [["sets", theirs.id], ["player_stats", stat.id], ["events", theirEvent.id]] as const) {
         expect(server.row(table, id)).toMatchObject({ _deleted: true });
       }
-      expect(settled).toEqual([{ matchId, kept: "here", rewritten: true }]);
+      expect(settled).toEqual([{ matchId, kept: "here", rewritten: false }]);
     });
 
     it.each([
@@ -203,36 +203,6 @@ describe("settling a match", () => {
       await expectServerEqualsDevice(d, matchId);
       expect(settled).toEqual([{ matchId, kept: "server", rewritten: true }]);
     });
-
-    it("waits while the other device's record is still being uploaded, then compares the whole of it", async () => {
-      await scoreOffline(4);
-      const theirs = otherDeviceScores(1);
-      d.goOnline();
-      for (let n = 2; n <= 6; n++) {
-        await new Promise((resolve) => setTimeout(resolve, 60)); // less than stillRecordMs (100 ms in the tests)
-        otherDeviceScores(1, { set: theirs, from: n });
-      }
-      await until("lost");
-      expect(holder()).toBe("device-b");
-      expect(requests("rpc:claim_match_scorer")).toBe(0);
-      expect(live("score_points")).toHaveLength(6);
-    });
-
-    it("doesn't wait forever for the other device to stop scoring", async () => {
-      await scoreOffline(50);
-      const theirs = otherDeviceScores(1);
-      d.goOnline();
-      let points = 1;
-      while (holder() === "device-b" && points < 49) {
-        await new Promise((resolve) => setTimeout(resolve, 60)); // less than stillRecordMs (100 ms in the tests)
-        if (holder() === "device-b") server.seed("score_points", aScorePoint(matchId, theirs.id, ++points));
-      }
-      expect(holder(), `after ${points} points of the other device`).toBe("device-a");
-      expect(points, "it waits for a while first").toBeGreaterThan(5);
-      await until("held");
-      await d.settle(matchId);
-      expect(live("score_points")).toHaveLength(50);
-    });
   });
 
   describe("a device that has scoring taken from it while online", () => {
@@ -272,11 +242,11 @@ describe("settling a match", () => {
       otherDeviceScores(1, { set: server.row("sets", setId), from: 3 });
       d.online = true;
       expect(await d.manager.takeScoring(matchId)).toBe("reload");
-      expect(await claimOf()).toBe("held");
+      await until("held");
       await d.settle(matchId);
       expectOneRecord(5);
       await expectServerEqualsDevice(d, matchId);
-      expect(settled.at(-1)).toEqual({ matchId, kept: "here", rewritten: true });
+      expect(settled.at(-1)).toEqual({ matchId, kept: "here", rewritten: false });
     });
 
     it("uploads what the server refused before the takeover was known", async () => {
@@ -356,14 +326,9 @@ describe("settling a match", () => {
   });
 
   describe("an interrupted settlement or upload", () => {
-    it.each([
-      { mine: 5, theirs: 3, kept: "here", table: "player_stats" },
-      { mine: 5, theirs: 3, kept: "here", table: "score_points" },
-      { mine: 3, theirs: 5, kept: "server", table: "player_stats" },
-      { mine: 3, theirs: 5, kept: "server", table: "score_points" },
-    ] as const)("ends with the whole record ($kept) when the storage failed before $table", async ({ mine, theirs, table }) => {
-      await scoreOffline(mine);
-      const otherSet = otherDeviceScores(theirs);
+    it.each(["player_stats", "score_points"] as const)("ends with the server's whole record when the storage failed before %s", async (table) => {
+      await scoreOffline(3);
+      const otherSet = otherDeviceScores(5);
       server.seed("player_stats", aPlayerStat(matchId, otherSet.id));
       const storage: RxStorageInstance<any, any, any> = d.db[table].storageInstance;
       const write = storage.bulkWrite.bind(storage);
@@ -381,41 +346,30 @@ describe("settling a match", () => {
       await d.restart();
       failing.mockRestore();
       await d.signIn(); // no screen asks for the match
-      await until(mine > theirs ? "held" : "lost");
-      if (mine > theirs) await d.settle(matchId);
-      expectOneRecord(Math.max(mine, theirs));
+      await until("lost");
+      expectOneRecord(5);
       await expectServerEqualsDevice(d, matchId);
     });
 
-    it.each(["sets", "player_stats", "score_points"])(
-      "keeps the full record over the part of it uploaded before the page was closed (cut in %s)",
-      async (table) => {
-        await scoreOffline(6);
-        otherDeviceScores(4);
-        let writes = 0;
-        const cutAt = table === "sets" ? 1 : 3;
-        server.hang(table, (query) => query.op !== "select" && ++writes > cutAt);
-        // The points are uploaded beside the statistics: without this one the server could already have them all.
-        if (table === "player_stats") server.hang("score_points", (query) => query.op !== "select");
-        d.goOnline();
-        await waitFor(() => server.hungCount > 0, { message: "the upload cut" });
-        await d.restart();
-        server.releaseHung();
-        d.goOffline();
-        // Another device takes the match and scores on the part it finds.
-        const set = live("sets")[0] ?? server.seed("sets", aSet(matchId));
-        const next = live("score_points").filter((point) => point.set_id === set.id).length + 1;
-        otherDeviceScores(1, { set, from: next });
-        server.setScorer(matchId, { deviceId: "device-c", name: "Robin" });
-        d.goOnline();
-        await d.signIn();
-        await waitFor(() => holder() === "device-a", { message: "scoring taken back without a press" });
-        await until("held");
-        await d.settle(matchId);
-        expectOneRecord(6);
-        await expectServerEqualsDevice(d, matchId);
-      }
-    );
+    it.each(["before", "after"])("keeps the whole record when the page closed just %s noting that it was uploaded", async (when) => {
+      await scoreOffline(5);
+      otherDeviceScores(3);
+      const noted = d.pending.uploadedTogether.bind(d.pending);
+      const closing = vi.spyOn(d.pending, "uploadedTogether").mockImplementation(async (versions) => {
+        if (when === "after") await noted(versions);
+        throw new Error("page closed");
+      });
+      d.goOnline();
+      await waitFor(() => closing.mock.calls.length > 0, { message: "the end of the upload interrupted" });
+      await d.restart();
+      closing.mockRestore();
+      await d.signIn();
+      await until("held");
+      await d.settle(matchId);
+      expectOneRecord(5);
+      expect(await d.pending.count({ matchId })).toBe(0);
+      await expectServerEqualsDevice(d, matchId);
+    });
 
     it("remembers a record kept over another one only until it is all uploaded", async () => {
       await scoreOffline(5);

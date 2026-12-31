@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { filter, firstValueFrom } from "rxjs";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
-import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
+import { mayTakeOverByItself, TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
 import { createTestDb } from "../helpers/test-db";
 
 describe("tracked matches", () => {
@@ -33,6 +33,31 @@ describe("tracked matches", () => {
     await tracked.setClaim("m1", "held");
     await tracked.track("m1", "user-2");
     expect(await tracked.entry("m1")).toMatchObject({ userId: "user-2", claim: null });
+  });
+
+  it("lets a device take scoring by itself three times over one record, and again over one that goes further", async () => {
+    const record = { won: false, rallies: 10 };
+    const may = async (over: { won: boolean; rallies: number }) => mayTakeOverByItself((await tracked.entry("m1"))!, over);
+    await tracked.track("m1", "user-1");
+    for (let times = 0; times < 3; times++) {
+      expect(await may(record)).toBe(true);
+      await tracked.tookOver("m1", record);
+    }
+    // Holding scoring, or losing it, doesn't start the count again; nor does a lesser record.
+    await tracked.setClaim("m1", "held");
+    await tracked.setClaim("m1", "lost");
+    expect(await may(record)).toBe(false);
+    expect(await may({ won: false, rallies: 9 })).toBe(false);
+    expect(await may({ won: false, rallies: 11 })).toBe(true);
+    expect(await may({ won: true, rallies: 5 })).toBe(true);
+  });
+
+  it("forgets which claim a record was uploaded under once the claim changes", async () => {
+    await tracked.track("m1", "user-1");
+    await tracked.replaceRecord("m1", "2026-10-07T10:00:00.000Z");
+    expect(await tracked.entry("m1")).toMatchObject({ claim: "pending-force", replacingSince: "2026-10-07T10:00:00.000Z" });
+    await tracked.setClaim("m1", "held");
+    expect(await tracked.entry("m1")).not.toHaveProperty("replacingSince");
   });
 
   it("removes a match", async () => {

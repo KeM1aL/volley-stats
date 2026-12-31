@@ -1,13 +1,14 @@
 import type { LocalDatabase } from "../collections";
 import { map, type Observable } from "rxjs";
+import { goesFurther, type Completeness } from "./match-record";
 import type { ScorerInfo } from "./scorer-claim";
 
 /**
  * This device's right to score a match:
  * - `held`: the server named this device, and the match was read from the server since;
  * - `pending-force`: scored without reaching the server (the name is the stored value of older versions, which
- *   forced the claim here). Settled with the server's record before anything is uploaded;
- * - `settling`: one of the two records is replacing the other on this device;
+ *   forced the claim here), or being uploaded whole over another record. The replications wait until it is settled;
+ * - `settling`: the server's record is replacing the one on this device;
  * - `lost`: another device scores the match, this one only shows it.
  */
 export type ClaimState = "held" | "pending-force" | "settling" | "lost";
@@ -26,6 +27,13 @@ export interface TrackedMatch {
   unsentRecord?: true;
   /** Another device's record replaced this one's; until this device holds scoring again. */
   replaced?: true;
+  /**
+   * This device's record is being uploaded over another one, under the claim made at this time (the server's). While
+   * the server still names that claim nobody else recorded anything, so the upload goes on without comparing again.
+   */
+  replacingSince?: string | null;
+  /** The furthest record of the server this device took scoring over by itself, and how many times. */
+  tookOver?: { record: Completeness; times: number };
 }
 
 /**
@@ -34,6 +42,18 @@ export interface TrackedMatch {
  */
 export function mayWriteMatch(entry: TrackedMatch | null): boolean {
   return !entry || entry.claim === "held" || entry.claim === "pending-force";
+}
+
+/** How many times a device takes scoring by itself over one same record: once, and again if that didn't get through. */
+export const MAX_TAKEOVERS_OF_A_RECORD = 3;
+
+/**
+ * Whether this device may take scoring by itself over this record of the server, which goes less far than its own.
+ * Each time it must go further than the last one, a few tries apart, so two devices can't take scoring from each other
+ * for ever: records only grow when somebody scores. Past that, the person decides.
+ */
+export function mayTakeOverByItself({ tookOver }: TrackedMatch, record: Completeness): boolean {
+  return !tookOver || goesFurther(record, tookOver.record) || tookOver.times < MAX_TAKEOVERS_OF_A_RECORD;
 }
 
 export type TrackedMatchMap = Record<string, TrackedMatch>;
@@ -76,7 +96,7 @@ export class TrackedMatches {
     lostTo: ScorerInfo | null = null,
     { unsentRecord = false }: { unsentRecord?: boolean } = {}
   ): Promise<void> {
-    return this.change(matchId, ({ unsentRecord: _previous, replaced, ...entry }) => ({
+    return this.change(matchId, ({ unsentRecord: _previous, replaced, replacingSince: _done, ...entry }) => ({
       ...entry,
       claim,
       lostTo,
@@ -94,6 +114,27 @@ export class TrackedMatches {
       if (!from.includes(entry.claim)) return entry;
       const { unsentRecord: _implied, ...rest } = entry;
       return { ...rest, claim: "pending-force", lostTo: null };
+    });
+  }
+
+  /**
+   * This device's record is kept and about to be uploaded over the other one. It can go on being written: an upload
+   * that stops midway leaves a match that is scored without the server, as before it.
+   */
+  replaceRecord(matchId: string, claimedAt: string | null): Promise<void> {
+    return this.change(matchId, ({ replaced: _replaced, ...entry }) => ({
+      ...entry,
+      claim: "pending-force",
+      lostTo: null,
+      replacingSince: claimedAt,
+    }));
+  }
+
+  /** This device took scoring by itself from the one whose record goes this far. */
+  tookOver(matchId: string, record: Completeness): Promise<void> {
+    return this.change(matchId, (entry) => {
+      const again = entry.tookOver && !goesFurther(record, entry.tookOver.record) ? entry.tookOver : null;
+      return { ...entry, tookOver: again ? { ...again, times: again.times + 1 } : { record, times: 1 } };
     });
   }
 

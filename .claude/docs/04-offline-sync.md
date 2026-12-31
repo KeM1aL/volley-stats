@@ -56,7 +56,8 @@ Design: [docs/superpowers/specs/2026-10-07-offline-sync-reliability-design.md](.
 | `conflict-handler.ts` | The scoring device wins conflicts on match data |
 | `tracked-matches.ts`, `sync-state.ts` | Local documents shared by every tab |
 | `scorer-claim.ts` | `claim_match_scorer` / `get_match_scorer` RPCs |
-| `settlement.ts`, `match-record.ts` | Settling a match two devices recorded: which record is kept, and rewriting the match to it |
+| `settlement.ts`, `match-record.ts` | Settling a match two devices recorded: reading the server's record, which one is kept, the requests that upload it, rewriting the match here to the server's |
+| `record-upload.ts` | Sends the rows of one table in one request, and counts what the server wrote |
 | `loose-events.ts` | Sends the comments and events outside the sets, whoever scores |
 | `replication-meta.ts` | Reads and writes what the replications believe the server has |
 | `discard-changes.ts` | Discards superseded (pruning) or rejected (account deletion) changes: rows and replication meta set to the server's version |
@@ -85,7 +86,7 @@ Design: [docs/superpowers/specs/2026-10-07-offline-sync-reliability-design.md](.
 
 ### Push rules
 
-- Rows are sent one at a time. A row waits (up to 5 s, then retried) while a parent insert of the same match is unsent (`sets -> matches`, `player_stats/score_points/events -> sets`).
+- Rows are sent one at a time, except when a whole record replaces another device's (see Settling). A row waits (up to 5 s, then retried) while a parent insert of the same match is unsent (`sets -> matches`, `player_stats/score_points/events -> sets`).
 - A batch stops at the first row that must wait (for a parent insert or for an offline claim); the remaining rows are retried with the batch.
 - Rows that reached a final outcome (uploaded, rejected, superseded) are not sent or reported again when their batch is retried.
 - A pull that read a row before this device uploaded a newer version of it gives RxDB the uploaded version: otherwise a slow pull would put the older one back.
@@ -105,31 +106,60 @@ One device scores a match (`matches.scorer_*`). The live page asks for scoring w
 |---|---|---|---|
 | `null` | only opened | refused | yes (rows left by an older version of the app) |
 | `held` | the server named this device, **and** the match was read from the server since | yes | yes |
-| `pending-force` | scored without reaching the server | yes | held back until settled |
-| `settling` | one record is replacing the other on this device | refused | held back until settled |
+| `pending-force` | scored without reaching the server, or being uploaded whole over another record | yes | held back until settled |
+| `settling` | the server's record is replacing the one on this device | refused | held back until settled |
 | `lost` | another device scores | refused | stopped |
 
 **One rule on writing.** `mayWriteMatch` is checked by the hooks every local write goes through, before and after the row's entry is marked. Screens write through `SyncManager.record(matchId, displayed, write)`, which also refuses an action computed from a screen that is behind the match stored on the device (another tab scored, the match was settled): the score, server and rotation of an action come from the screen. A refusal is a `WriteRefusedError` (`scoring-moved` or `screen-behind`), nothing is written, and the page says why. Read the match for that with `storedRows`, not `find()`: the query cache lags behind another tab.
 
-**Settling.** Every way of getting scoring goes through `applySettlement`: the server's match is read, one record is kept whole, and the claim becomes `held` (or `lost`) last. An interrupted settlement stays `settling` and is done again.
+**Settling.** Every way of getting scoring settles the match (`settleClaimed`): the server's match is read, one record is kept whole, on the server and here, and the claim becomes `held` (or `lost`) last. An interrupted settlement is done again.
 
 - There is something to choose only when this device has unsent changes **and** another device recorded something: the server has a row this device never had, or deleted one it still has (`changedElsewhere`). A claim alone, an edited row or an upload whose answer was lost prove nothing. One device alone never compares.
-- The more complete record (`isMoreComplete`): a match won beats one that isn't, then the most rallies, counted from distinct point numbers (a set row counts only for a set without points). The server's on a tie.
-- Server's record kept: the match here becomes the server's, nothing is sent. This device's kept: every row that differs is uploaded by the normal replication, and the rows only the other record has are marked `_deleted`, never erased. The match row keeps the server's fields that aren't the score (date, place) and the players added late here.
+- The more complete record (`goesFurther`): a match won beats one that isn't, then the most rallies, counted from distinct point numbers (a set row counts only for a set without points). The server's on a tie.
+- **No duration decides anything.** Waiting only leads to looking again. In doubt (the match can't be read, or keeps changing) this device keeps its whole record and doesn't take scoring.
+- Server's record kept: the match here becomes the server's, nothing is sent. This device's kept and nobody else recorded anything: its rows upload one by one, as usual. This device's kept over another one: uploaded whole, see below. The match row keeps the server's fields that aren't the score (date, place) and the players added late here.
 - Comments and events outside the sets are kept from both sides (`sendLooseEvents`, sent without `x-device-id`).
+
+**Reading the server's record** (`readServerRecord`). The tables are read apart, so the server is asked first when the match last changed (`get_match_scorer`, `last_activity_at`); a row read with a later `_modified` means that a write crossed the reading, and all of it is read again, four times at most, then at the next retry. The window is one round trip, so a device scoring a point every few seconds doesn't prevent it; one uploading a long backlog row by row on a slow network can, until it is done. `_modified` is the time its transaction **started**: a write that started before the question and is committed after the tables were read isn't seen. Each write is a transaction of one statement, so this takes a write in progress at that very moment; the claim doesn't exclude it either (the scorer is checked when the write starts, and an update takes no lock on the match row). That is why nothing rests on one reading: before a takeover, the match is read again after the claim; and an upload only counts as done once all its requests passed, and the server was read again and holds the whole record.
+
+**Uploading a record over another one** (`uploadsFor`). One request per kind of row, whatever their number; each passes whole or not at all:
+
+| # | Request | If the upload stops after it, the server holds |
+|---|---|---|
+| 1 | new `sets`, still marked `_deleted` | the other record, whole |
+| 2, 3 | added `player_stats`, `events` | the other record, whole (these rows belong to removed sets, or are statistics without their point in a set both devices have) |
+| 4 | **all `score_points`, added and removed** | this record: from here on every point is this device's |
+| 5 | the `matches` row | the same |
+| 6 | the `sets`, shown, removed and changed | the same, and every screen shows it |
+| 7, 8 | the other `player_stats`, `events` (removed, changed) | this record alone |
+
+- The points change hands in one request, so the server never has points of both records, and there is never a mix to compare. `wholeRecord` tells which record the rows make wherever an upload stopped, by the state of the sets. The device that goes on from there uses that record and finishes the upload, whichever device started it. Between 4 and 6, a screen that reads the server directly shows the former sets without their points.
+- Rows only the other record has are marked `_deleted`, never erased, and keep their `updated_at`: this is how the replaced device recognizes them (`wasReplaced`).
+- After the last request the server is read again. The upload is done when nothing differs and the server still names this device; otherwise what is missing is sent (four passes at most, then at the next retry).
+- **The match can be scored meanwhile.** The claim is `pending-force`, never `settling`: an action tapped during the upload is recorded at once and uploaded after it, row by row. An upload that is cut leaves the match as it was here, whole and open to scoring without network; what is recorded then is part of the record settled later. On screen the badge counts the unsent changes throughout. `replacingSince` (the time of the claim the upload was started under) tells the next attempt that nobody else could write, so that it goes on without comparing; if another device took scoring meanwhile, they are compared again.
+- **Refused**: an error the server won't change its mind about, or fewer rows returned than sent (the access rules hide rows without an error). Nothing more is sent, every unsent row of the match becomes `rejected` with the reason, and the badge offers **Retry**. The record stays here and can be scored; the next action, a retry or the next start of the app tries again. Without a session it is not a refusal: it waits for one.
+- Only the tab that replicates uploads. `send` in `record-upload.ts` is the one place that says how the rows are sent.
+
+**Why devices can't take scoring from each other for ever.** For each match a device remembers the furthest record it took scoring over by itself, and how many times (`tookOver`; kept across restarts). It does it only over a record that goes strictly less far than its own, and only if that record goes further than the last one it took over, or for the third time at most over the same (`MAX_TAKEOVERS_OF_A_RECORD`: a takeover may be cut before its points pass). So each device takes scoring by itself a bounded number of times, whatever the others do, however many they are: records are bounded by its own, which only grows when a person scores. After that the person decides: opening the match asks, as for any match another device scores, and the device keeps its record until then. In practice there is one takeover per device at most: the most complete record replaces the others, and no device replaces it.
 
 **How each path uses it:**
 
 - **Opening** (`claimMatch`): asks without forcing. A match already `held` costs that one request; otherwise it is read and settled before it can be scored. The page waits 5 s in all, then opens a `held`/`pending-force` match as it is, or asks the offline question.
-- **Without network** (`claimMatchOffline`, or an upload that can't reach the server): `pending-force`. Once the server answers, the device compares **before** asking for scoring. Not more complete: it becomes `lost` without disturbing the device scoring. More complete: it takes scoring by itself, but only from a record that stayed unchanged for 10 s (`STILL_RECORD_MS`; the other device may be uploading a longer one) or, if it keeps changing, after 30 s (`STILL_RECORD_LIMIT_MS`: the other device is scoring); then compares again.
-- **Taking over or back** (`takeScoring`, the person's choice): forces the claim, then settles. If the server's match can't be read, nothing can be scored and the page offers a retry; the next resume finishes it.
+- **Without network** (`claimMatchOffline`, or an upload that can't reach the server): `pending-force`. Once the server answers, the device compares **before** asking for scoring. Not more complete: it becomes `lost` without disturbing the device scoring. More complete: it takes scoring by itself (within the bound above), then compares again. The other device may have been uploading a longer record row by row: refused from then on, it compares in turn, and takes scoring back.
+- **Taking over or back** (`takeScoring`, the person's choice): forces the claim (unless the server already names this device), then settles. The page can score as soon as the upload starts. If the server's match can't be read, nothing can be scored and the page offers a retry; the next resume finishes it.
 - **Refused by the server** (`isClaimForbidden`: the match was deleted, or this person may no longer score it): there is nothing to settle, so the gates open and each row ends refused with its reason. If another device scores the match, it is `lost` instead.
 - **Takeover seen by the other device**: a refused push (`scorer_mismatch`), the pull gate or the check on resume marks the match `lost`: its unsent rows become `superseded` and the page is read-only with a banner. A device online when it was taken over never takes scoring back by itself.
-- **A record made without network, or kept over another one**, is remembered (`unsentRecord`) until it is all uploaded: the server only has a part of it, so losing scoring meanwhile settles the match again instead of waiting for the person. `isMoreComplete` doesn't count this device's own cut upload for the other side.
+- **A record made without network, or kept over another one**, is remembered (`unsentRecord`) until it is all uploaded: the server only has a part of it, so losing scoring meanwhile settles the match again instead of waiting for the person. When nothing was recorded elsewhere but what is unsent here doesn't go further (an undo, an event of a set), the match is `lost` and those changes are kept aside (`superseded`).
 
 `SyncManager.settled$` tells the screens: `SyncToasts` says which score was kept, the live page shows the match again. The banner asks `wasReplaced` (a point shown here was deleted on the server as it was) to say that this device's record was replaced. A device that hasn't learned yet that it lost scoring may pull those deletions first: the pull gate then notes it on the tracked match (`replaced`) before they are stored, and once they are, the device asks who scores: a finished match is opened without a claim. The banner also shows above the final score.
 
-Limits: the upload is row by row, so a takeover in the middle of one leaves a partial record for the device that takes over; a match can't be replaced in one step without a database function.
+Limits:
+- A device alone uploads row by row. One that takes scoring in the middle finds a part of its record; the first one, back online, settles the match again.
+- The requests of a replacement are separate transactions: only a database function could make them one. An older version of the app that takes scoring between requests 4 and 6 goes on from the rows as they are.
+- Two devices that part in the middle of a set share its row. If the upload stops between 4 and 6, its score is computed from the points, but its lineup is the other device's until the upload is finished.
+- When the server's record is the one kept, nothing is uploaded, so there is no last reading: a write of the other device that was in progress during the takeover can be missing from the match here.
+- A set without points (old matches) counts by its score, which nothing verifies.
+- A device whose record was all uploaded, then replaced while its app stays open and untouched, learns it on its next action, when the app comes back to the foreground or when the connection returns.
 
 ### Not paused offline
 

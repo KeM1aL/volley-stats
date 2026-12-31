@@ -8,18 +8,33 @@ import type { LocalDatabase } from "../collections";
 import type { ClaimFollowUp } from "./claim-flow";
 import type { ClaimCheck } from "./dependencies";
 import { sendLooseEvents } from "./loose-events";
-import type { MatchRecord } from "./match-record";
+import type { Completeness } from "./match-record";
 import { MatchSync, type MatchSyncDeps } from "./match-sync";
 import type { PendingChanges, PendingStatus } from "./pending-changes";
 import type { SyncPlatform } from "./platform/types";
 import { ReferenceSync } from "./reference-sync";
 import { claimMatchScorer, getMatchScorer, isClaimForbidden, type ClaimResult, type ScorerInfo } from "./scorer-claim";
-import { applyChanges, planSettlement, readServerRecord } from "./settlement";
+import { UploadError, uploadRows, type Upload } from "./record-upload";
+import {
+  changesToServerRecord,
+  compareRecords,
+  mergeMatchRow,
+  mergesServerMatch,
+  readLocalRecord,
+  readServerRecord,
+  recordToUpload,
+  recordUploaded,
+  takeServerRecord,
+  uploadsFor,
+  type LocalRecord,
+  type ServerRecord,
+} from "./settlement";
 import { SyncStates } from "./sync-state";
 import { isoToMicros } from "./timestamps";
 import { applyDiscardPlan, discardSupersededChanges, planRejectedDiscard, type DiscardPlan } from "./discard-changes";
-import { DiscardBlockedError, WriteRefusedError } from "./errors";
+import { countsTowardsAttemptLimit, DiscardBlockedError, MAX_TEMPORARY_ATTEMPTS, WriteRefusedError } from "./errors";
 import {
+  mayTakeOverByItself,
   mayWriteMatch,
   TRACKED_MATCH_TTL_MS,
   TrackedMatches,
@@ -38,12 +53,10 @@ export const PRUNE_ALIGN_TIMEOUT_MS = 10_000;
 /** How long discarding refused changes waits for this tab to lead (another tab replicates meanwhile). */
 export const DISCARD_LEADERSHIP_TIMEOUT_MS = 5_000;
 /**
- * How long another device's record must stay unchanged before this device takes scoring from it by itself: longer than
- * the pause after a failed request (DEFAULT_RETRY_MS), so an upload under way is never taken for a finished one.
+ * How many times a whole record is sent and read back before leaving it for later: once is enough, unless something
+ * another device had sent before losing scoring was written meanwhile.
  */
-export const STILL_RECORD_MS = 10_000;
-/** How long it waits for that at most: a device that keeps scoring gives way too. The records are compared again after. */
-export const STILL_RECORD_LIMIT_MS = 30_000;
+const UPLOAD_PASSES = 4;
 /** How long discarding refused changes may wait for the server's version of the rows. */
 export const DISCARD_TIMEOUT_MS = 15_000;
 
@@ -61,16 +74,12 @@ export interface SyncManagerOptions {
   discardTimeoutMs?: number;
   /** How long discardRejected waits for this tab to lead (default DISCARD_LEADERSHIP_TIMEOUT_MS). */
   discardLeadershipTimeoutMs?: number;
-  /** How long another record must stay unchanged before it is replaced without asking (default STILL_RECORD_MS). */
-  stillRecordMs?: number;
-  /** The most this device waits for that (default STILL_RECORD_LIMIT_MS). */
-  stillRecordLimitMs?: number;
 }
 
 /** A match was settled on this device: one of two records was chosen, or the only one was brought up to date. */
 export interface Settlement {
   matchId: string;
-  /** Which record replaced the other one; null when there was nothing to choose. */
+  /** Which of two records was kept; null when there was nothing to choose. */
   kept: "here" | "server" | null;
   /** The match stored here changed: a screen showing it must be built again before scoring. */
   rewritten: boolean;
@@ -82,6 +91,17 @@ export function toSyncUser(user: User): SyncUser {
     teamIds: (user.teamMembers ?? []).map((member) => member.team_id),
     clubIds: (user.clubMembers ?? []).map((member) => member.club_id),
   };
+}
+
+/**
+ * This device's record goes further than the server's, but it took scoring over that one often enough: the person
+ * decides. Nothing changed on this device, which can go on recording.
+ */
+class PersonDecidesError extends Error {
+  constructor(readonly holder: ScorerInfo) {
+    super("taking scoring is left to the person");
+    this.name = "PersonDecidesError";
+  }
 }
 
 function sameIds(a: string[], b: string[]): boolean {
@@ -126,8 +146,13 @@ export class SyncManager {
   readonly settled$ = new Subject<Settlement>();
   private readonly settling = new Map<string, Promise<ClaimResult>>();
   private readonly askingHolder = new Map<string, Promise<ScorerInfo>>();
-  /** The other device's less complete record, until this device's replaces it: how it was last seen, and since when. */
-  private readonly seenRecords = new Map<string, { state: string; since: number; firstSeen: number }>();
+  private readonly settlingClaimed = new Map<string, Promise<void>>();
+  /** Emits when this device's record starts to be uploaded over another one: from then on it can be written again. */
+  private readonly replacing$ = new Subject<string>();
+  /** Per match left to the person: the server's state it was decided on, not to read the whole of it at each retry. */
+  private readonly leftToPerson = new Map<string, string>();
+  /** Failed uploads of a whole record that a connection can't explain, per match. */
+  private readonly failedUploads = new Map<string, number>();
   /** Lost matches being aligned with the server for pruning (outside the lifecycle queue). */
   private readonly pruning = new Map<string, { cancel: () => void }>();
   private readonly deviceId: Promise<string>;
@@ -290,6 +315,7 @@ export class SyncManager {
         // Local only from here: every server read succeeded.
         let discarded = 0;
         for (const plan of plans) discarded += await applyDiscardPlan(db, this.pendingChanges, plan);
+        for (const id of matchIds) this.failedUploads.delete(id);
         return discarded;
       } finally {
         clearTimeout(timer);
@@ -324,7 +350,14 @@ export class SyncManager {
     // False: the claim state belongs to the account the match is tracked for.
     const tracked = user ? await this.trackFor(matchId, user.id) : true;
     const claim = tracked ? (await this.tracked.entry(matchId))?.claim : null;
-    if (claim === "pending-force" || claim === "settling") return this.settle(matchId);
+    if (claim === "pending-force" || claim === "settling") {
+      try {
+        return await this.settle(matchId);
+      } catch (error) {
+        if (error instanceof PersonDecidesError) return { claimed: false, holder: error.holder, personDecides: true };
+        throw error;
+      }
+    }
     let result: ClaimResult;
     try {
       result = await this.requestClaim(matchId, false);
@@ -337,28 +370,38 @@ export class SyncManager {
     if (!result.claimed) {
       if (claim === "held") await this.markLost(matchId, result.holder, claim);
     } else if (claim !== "held") {
-      await this.settleClaimed(matchId, claim === "lost");
+      await this.settleClaimed(matchId, claim === "lost", result.holder);
     }
     return result;
   }
 
   /**
-   * The person takes scoring over, or back: forces the claim, then settles the match. "refresh-failed": scoring is this
-   * device's but the server's record couldn't be read, so nothing can be scored yet; calling this again, or the next
-   * resume, finishes it. Throws ScorerRpcError when the claim itself fails.
+   * The person takes scoring over, or back: forces the claim, then settles the match. "reload": this device may score,
+   * the match here is the one to show; its record may still be uploading over the other one. "refresh-failed": scoring
+   * is this device's but the server's record couldn't be read, so nothing can be scored yet; calling this again, or
+   * the next resume, finishes it. Throws ScorerRpcError when the claim itself fails.
    */
   async takeScoring(matchId: string): Promise<ClaimFollowUp> {
     if (this.user && !(await this.trackFor(matchId, this.user.id))) return "not-claimed";
     // Unsent without a claim: left by an older version of the app. Held back from here on, as after a takeover.
     if ((await this.pendingChanges.count({ matchId })) > 0) await this.markLost(matchId, null, null);
     await this.sendLooseEvents(matchId);
-    if (!(await this.requestClaim(matchId, true)).claimed) return "not-claimed";
+    // A new claim would hide that nobody recorded anything since this device started an upload.
+    const holder = await this.askHolder(matchId);
+    if (holder.deviceId !== (await this.deviceId) && !(await this.requestClaim(matchId, true)).claimed) return "not-claimed";
+    const settled = this.settleClaimed(matchId, true);
+    let watching: Subscription | undefined;
+    const uploading = new Promise<void>((resolve) => {
+      watching = this.replacing$.pipe(filter((id) => id === matchId)).subscribe(() => resolve());
+    });
+    settled.catch((error) => console.warn(`[sync] match ${matchId}: settling it after taking scoring failed`, error));
     try {
-      await this.settleClaimed(matchId, true);
+      await Promise.race([settled, uploading]);
       return "reload";
-    } catch (error) {
-      console.warn(`[sync] match ${matchId}: settling it after taking scoring failed`, error);
-      return "refresh-failed";
+    } catch {
+      return mayWriteMatch(await this.tracked.entry(matchId)) ? "reload" : "refresh-failed";
+    } finally {
+      watching?.unsubscribe();
     }
   }
 
@@ -373,26 +416,38 @@ export class SyncManager {
 
   /**
    * A match recorded without the server, or whose settlement was interrupted: compares it with the server's record,
-   * then gets scoring if this device's is kept. Throws when that can't be decided yet, or when the server refuses.
+   * then gets scoring if this device's is kept. Throws when that can't be decided or finished yet, or when the server
+   * refuses.
    */
   private settle(matchId: string): Promise<ClaimResult> {
     return shared(this.settling, matchId, async () => {
+      if (this.uploadGivenUp(matchId)) {
+        if ((await this.pendingChanges.count({ matchId, statuses: ["pending"] })) === 0) {
+          throw new Error("the server refused this device's record: it waits for a retry");
+        }
+        this.failedUploads.delete(matchId);
+      }
       const holder = await this.askHolder(matchId);
       await this.sendLooseEvents(matchId);
       const deviceId = await this.deviceId;
-      const takenOver = holder.deviceId !== null && holder.deviceId !== deviceId;
+      if (holder.deviceId === deviceId) {
+        await this.settleClaimed(matchId, false, holder);
+        return { claimed: true, holder };
+      }
       // Compared before asking for scoring: a device that gives way must not disturb the one scoring.
-      if (takenOver && !(await this.replacesRecordOf(holder, matchId))) return { claimed: false, holder };
-      let result: ClaimResult = { claimed: true, holder };
+      const over = holder.deviceId === null ? null : await this.recordToTakeOver(matchId, holder);
+      if (over === "none") return { claimed: false, holder };
+      let result: ClaimResult;
       try {
-        if (holder.deviceId !== deviceId) result = await this.requestClaim(matchId, takenOver);
+        result = await this.requestClaim(matchId, over !== null);
       } catch (error) {
         // This person may no longer score the match: it stays with the other device.
-        if (takenOver && isClaimForbidden(error)) await this.markLost(matchId, holder, "pending-force");
+        if (over && isClaimForbidden(error)) await this.markLost(matchId, holder, "pending-force");
         throw error;
       }
       if (!result.claimed) throw new Error("another device got scoring first");
-      await this.settleClaimed(matchId, takenOver);
+      if (over) await this.tracked.tookOver(matchId, over);
+      await this.settleClaimed(matchId, over !== null, result.holder);
       return result;
     });
   }
@@ -414,80 +469,198 @@ export class SyncManager {
   }
 
   /**
-   * Whether this device's record replaces the one of the device now scoring. If not, the match here becomes the
-   * server's and scoring is lost. A more complete record only counts against one that stopped changing: the other device
-   * may be uploading a longer one row by row. Throws until then, or until it waited long enough.
+   * How far the record of the device now scoring goes, when this device's goes further and may replace it. "none": this
+   * device gave way, and the match here is the server's. Throws when the person has to decide.
    */
-  private async replacesRecordOf(holder: ScorerInfo, matchId: string): Promise<boolean> {
-    const kept = await this.applySettlement(matchId, await this.readServerRecord(matchId), { lostTo: holder });
-    if (kept !== "here") return false;
-    // The server's last write to any row of the match: the same twice means nothing was uploaded in between.
-    const state = `${holder.deviceId} ${holder.lastActivityAt}`;
-    const now = Date.now();
-    const before = this.seenRecords.get(matchId);
-    const seen = before?.state === state ? before : { state, since: now, firstSeen: before?.firstSeen ?? now };
-    this.seenRecords.set(matchId, seen);
-    if (now - seen.since >= (this.options.stillRecordMs ?? STILL_RECORD_MS)) return true;
-    if (now - seen.firstSeen >= (this.options.stillRecordLimitMs ?? STILL_RECORD_LIMIT_MS)) return true;
-    throw new Error("the other device may still be uploading its record");
+  private async recordToTakeOver(matchId: string, holder: ScorerInfo): Promise<Completeness | "none"> {
+    const state = [holder.deviceId, holder.claimedAt, holder.lastActivityAt].join(" ");
+    if (this.leftToPerson.get(matchId) === state) throw new PersonDecidesError(holder);
+    this.leftToPerson.delete(matchId);
+    const server = await this.readServerRecord(matchId, holder);
+    if (server.holder.deviceId !== holder.deviceId) throw new Error("scoring moved while the match was read");
+    if ((await this.applySettlement(matchId, server, { lostTo: server.holder })) !== "here") return "none";
+    const { server: over } = await this.compare(matchId, server);
+    const entry = await this.tracked.entry(matchId);
+    if (entry && mayTakeOverByItself(entry, over)) return over;
+    this.leftToPerson.set(matchId, state);
+    throw new PersonDecidesError(server.holder);
   }
 
   /**
-   * The server names this device: reads its record, keeps one of the two, and only then holds scoring. `takenFrom`:
-   * scoring was another device's.
+   * The server names this device: keeps one of the two records, whole on the server and here, and only then holds
+   * scoring. `takenFrom`: scoring was another device's. `asked`: the server's last word on who scores.
+   *
+   * When a record must be uploaded over another one, it is sent in a few whole requests (`uploadsFor`), then the
+   * server is read again, until it holds exactly that record and still names this device. Whatever stops this, the
+   * match here is untouched and can be scored; the next attempt sends what is missing.
    */
-  private async settleClaimed(matchId: string, takenFrom: boolean): Promise<void> {
-    if ((await this.tracked.entry(matchId))?.claim === "held") return;
-    await this.applySettlement(matchId, await this.readServerRecord(matchId), { takenFrom });
+  private settleClaimed(matchId: string, takenFrom: boolean, asked?: ScorerInfo): Promise<void> {
+    return shared(this.settlingClaimed, matchId, async () => {
+      if ((await this.tracked.entry(matchId))?.claim === "held") return;
+      // A pruning of the same match stops before its next table.
+      this.pruning.get(matchId)?.cancel();
+      const deviceId = await this.deviceId;
+      const { db } = this.options;
+      // One reading for all the passes, between two actions: what is recorded from here on uploads after it.
+      const local = await this.exclusively(() => readLocalRecord(db, this.pendingChanges, matchId));
+      let contested = takenFrom;
+      for (let pass = 0; pass < UPLOAD_PASSES; pass++) {
+        const server = await this.readServerRecord(matchId, pass === 0 ? asked : undefined);
+        if (server.holder.deviceId !== deviceId) throw new Error("another device took scoring");
+        const { claimedAt } = server.holder;
+        const entry = await this.tracked.entry(matchId);
+        if (this.destroyed || !entry || entry.claim === "held") return;
+        // Already chosen, and nobody else could record anything since: the server holds what this device sent of it.
+        // Unless the person discarded what was unsent.
+        const chosen = !!claimedAt && entry.replacingSince === claimedAt && local.entries.length > 0;
+        const { keepsHere, changedElsewhere } = await compareRecords(db, matchId, server, local);
+        contested ||= chosen || changedElsewhere;
+        const whole = chosen || changedElsewhere || local.entries.some((change) => change.status === "superseded");
+        if (!chosen && !(keepsHere && whole)) {
+          const uploads = keepsHere ? [] : uploadsFor(server.rows, server.record);
+          if (uploads.length === 0) {
+            const kept = await this.applySettlement(matchId, server, { contested });
+            if (kept && kept !== (keepsHere ? "here" : "server")) throw new Error("the match changed here meanwhile");
+            return;
+          }
+          // The server's record is kept, but the device that uploaded it stopped midway: finished for it.
+          await this.upload(matchId, uploads);
+          continue;
+        }
+        const uploads = uploadsFor(server.rows, recordToUpload(server.rows, local));
+        if (uploads.length === 0) return this.holdUploaded(matchId, server, local, contested);
+        if (!chosen) {
+          await this.exclusively(async () => {
+            await this.pendingChanges.reviveMatch(matchId);
+            await this.tracked.replaceRecord(matchId, claimedAt);
+          });
+        }
+        this.replacing$.next(matchId);
+        // Two tabs must not upload: a late request of one would undo what the other recorded since.
+        if (!this.leads) throw new Error("the tab that replicates uploads it");
+        await this.upload(matchId, uploads);
+      }
+      throw new Error("the server doesn't hold the whole record yet");
+    });
   }
 
-  private async readServerRecord(matchId: string): Promise<MatchRecord> {
-    return readServerRecord(this.options.db, this.options.client, await this.deviceId, matchId);
+  /** Whether the replications run in this tab. */
+  private get leads(): boolean {
+    return this.options.waitForLeadership === false || this.options.db.isLeader();
+  }
+
+  /** Sends the requests one after the other. One the server refuses for good leaves the record here, with the reason. */
+  private async upload(matchId: string, uploads: Upload[]): Promise<void> {
+    const deviceId = await this.deviceId;
+    const userId = this.userId;
+    for (const upload of uploads) {
+      if (this.destroyed || !userId || this.userId !== userId) throw new Error("signed out");
+      try {
+        await uploadRows(this.options.client, deviceId, upload);
+      } catch (error) {
+        if (!(error instanceof UploadError)) throw error;
+        const { reason } = error;
+        const permanent = reason.kind === "permanent";
+        if (permanent || countsTowardsAttemptLimit(reason.code)) {
+          this.failedUploads.set(matchId, permanent ? MAX_TEMPORARY_ATTEMPTS : (this.failedUploads.get(matchId) ?? 0) + 1);
+          if (this.uploadGivenUp(matchId)) {
+            await this.pendingChanges.rejectMatch(
+              matchId,
+              permanent ? reason : { kind: "permanent", code: "too_many_attempts", params: { last: reason.code } }
+            );
+          }
+        }
+        throw error;
+      }
+    }
+  }
+
+  private uploadGivenUp(matchId: string): boolean {
+    return (this.failedUploads.get(matchId) ?? 0) >= MAX_TEMPORARY_ATTEMPTS;
+  }
+
+  private async readServerRecord(matchId: string, asked?: ScorerInfo): Promise<ServerRecord> {
+    return readServerRecord(this.options.db, this.options.client, await this.deviceId, matchId, asked);
+  }
+
+  private async compare(matchId: string, server: ServerRecord) {
+    const { db } = this.options;
+    return compareRecords(db, matchId, server, await readLocalRecord(db, this.pendingChanges, matchId));
+  }
+
+  /** The server holds the whole of `sent`, this device's record: scoring is held, and the rest uploads as usual. */
+  private holdUploaded(matchId: string, server: ServerRecord, sent: LocalRecord, contested: boolean): Promise<void> {
+    return this.whileSettling(matchId, async () => {
+      await this.stopMatch(matchId);
+      const rewritten = await recordUploaded(this.options.db, this.pendingChanges, matchId, server.rows, sent);
+      const unsent = await this.pendingChanges.count({ matchId, statuses: ["pending"] });
+      await this.tracked.setClaim(matchId, "held", null, { unsentRecord: unsent > 0 });
+      this.failedUploads.delete(matchId);
+      this.settled$.next({ matchId, kept: contested ? "here" : null, rewritten });
+    }).then(() => undefined);
   }
 
   /**
-   * The part of a settlement done on this device, in one go: chooses the record, rewrites the match when needed, then
-   * holds scoring, or loses it to `lostTo`. The claim is `settling` meanwhile and is written last, so an interrupted
-   * settlement is done again before anything can be recorded or uploaded. Returns which record is kept; "here" while
-   * scoring is another device's changes nothing yet.
+   * The part of a settlement done on this device, in one go, when nothing has to be uploaded over another record:
+   * either the match here becomes the server's, or this device is the only one that recorded something, and its rows
+   * upload as usual. Then scoring is held, or lost to `lostTo`. The claim is `settling` while the match is rewritten
+   * and is written last, so an interrupted settlement is done again before anything can be recorded or uploaded.
+   * Returns which record is kept. "here" changes nothing when it must replace another record, or take scoring first.
    */
   private applySettlement(
     matchId: string,
-    server: MatchRecord,
-    scoring: { lostTo: ScorerInfo } | { takenFrom: boolean }
+    server: ServerRecord,
+    scoring: { lostTo: ScorerInfo } | { contested: boolean }
   ): Promise<"here" | "server" | null> {
     const { db } = this.options;
     const lostTo = "lostTo" in scoring ? scoring.lostTo : null;
+    return this.whileSettling(matchId, async (entry) => {
+      if (lostTo && entry.claim === "lost") return null;
+      const local = await readLocalRecord(db, this.pendingChanges, matchId);
+      const { changedElsewhere, keepsHere, goesFurther } = await compareRecords(db, matchId, server, local);
+      if (keepsHere && lostTo && !goesFurther) {
+        // Nobody recorded anything else, but what is unsent here (an undo, an event) doesn't go further than what the
+        // other device goes on from: put aside, as when scoring is taken from a device online.
+        await this.tracked.setClaim(matchId, "lost", lostTo);
+        await this.pendingChanges.supersedeMatch(matchId);
+        return "server";
+      }
+      if (keepsHere && (lostTo || changedElsewhere)) return "here";
+      const kept = keepsHere ? "here" : "server";
+      let rewritten = false;
+      if (keepsHere) {
+        if (mergesServerMatch(server.rows, local)) {
+          await this.stopMatch(matchId);
+          rewritten = await mergeMatchRow(db, this.pendingChanges, matchId, server.rows);
+        }
+      } else {
+        // Stopped first: a pull may still be writing.
+        if (local.entries.length > 0 || changesToServerRecord(server.record, local).size > 0) {
+          await this.stopMatch(matchId);
+          const { rows } = await readLocalRecord(db, this.pendingChanges, matchId);
+          const changes = changesToServerRecord(server.record, { rows, entries: local.entries });
+          await this.tracked.setClaim(matchId, "settling", entry.lostTo);
+          await takeServerRecord(db, this.pendingChanges, matchId, changes, local.entries);
+          rewritten = true;
+        }
+      }
+      await this.tracked.setClaim(matchId, lostTo ? "lost" : "held", lostTo, { unsentRecord: keepsHere });
+      const contested = !keepsHere || changedElsewhere || ("contested" in scoring && scoring.contested);
+      this.settled$.next({ matchId, kept: local.entries.length > 0 && contested ? kept : null, rewritten });
+      return kept;
+    });
+  }
+
+  /**
+   * Runs a change of the match and its claim on the lifecycle queue, between two actions of the person, and restarts
+   * what it stopped. Null when the match was settled, lost or signed out of meanwhile.
+   */
+  private whileSettling<T>(matchId: string, change: (entry: TrackedMatch) => Promise<T>): Promise<T | null> {
     return this.enqueue(async () => {
       try {
         return await this.exclusively(async () => {
           const entry = await this.tracked.entry(matchId);
-          // Settled, lost or signed out while the server was read.
-          if (this.destroyed || !entry || entry.claim === "held" || (lostTo && entry.claim === "lost")) return null;
-          const plan = () => planSettlement(db, this.pendingChanges, matchId, server, entry.claim === "settling");
-          let { changedElsewhere, keepsHere, entries, changes, rewritten } = await plan();
-          if (keepsHere && lostTo) return "here";
-          if (rewritten) {
-            // A pruning of the same match stops before its next table.
-            this.pruning.get(matchId)?.cancel();
-            if (this.isTracking(matchId)) {
-              // The pull may have written rows meanwhile.
-              await this.stopMatch(matchId);
-              ({ changedElsewhere, keepsHere, entries, changes, rewritten } = await plan());
-            }
-            await this.tracked.setClaim(matchId, "settling", entry.lostTo);
-            await applyChanges(db, this.pendingChanges, matchId, changes, entries);
-          }
-          await this.tracked.setClaim(matchId, lostTo ? "lost" : "held", lostTo, { unsentRecord: keepsHere });
-          this.seenRecords.delete(matchId);
-          const contested = changedElsewhere || ("takenFrom" in scoring && scoring.takenFrom);
-          const kept = keepsHere ? "here" : "server";
-          this.settled$.next({
-            matchId,
-            kept: entries.length > 0 && (contested || !keepsHere) ? kept : null,
-            rewritten,
-          });
-          return kept;
+          return this.destroyed || !entry || entry.claim === "held" ? null : change(entry);
         });
       } finally {
         await this.reconcile(await this.tracked.get());

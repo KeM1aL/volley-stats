@@ -99,6 +99,24 @@ function toSelector({ matchId, tables, statuses }: PendingFilter): Record<string
   return selector;
 }
 
+/** A new entry, pending unless `patch` says otherwise. */
+const newEntry = (table: MatchCollectionName, doc: PendingDoc, now: string, patch: Partial<PendingChange> = {}): PendingChange => ({
+  id: pendingId(table, doc.id),
+  table_name: table,
+  doc_id: doc.id,
+  match_id: matchIdOf(table, doc),
+  status: "pending",
+  attempts: 0,
+  error_code: null,
+  error_params: null,
+  never_uploaded: false,
+  is_insert: false,
+  doc_updated_at: doc.updated_at ?? now,
+  created_at: now,
+  updated_at: now,
+  ...patch,
+});
+
 export class PendingChanges {
   /** Whether this device may write the match now. Set by the SyncManager, which knows who scores it. */
   mayWrite: (matchId: string) => Promise<boolean> = async () => true;
@@ -171,23 +189,7 @@ export class PendingChanges {
       const now = this.now();
       const entries: PendingChange[] = [];
       for (const { table, doc } of chunk) {
-        const id = pendingId(table, doc.id);
-        if (existing.has(id)) continue;
-        entries.push({
-          id,
-          table_name: table,
-          doc_id: doc.id,
-          match_id: matchIdOf(table, doc),
-          status: "pending",
-          attempts: 0,
-          error_code: null,
-          error_params: null,
-          never_uploaded: false,
-          is_insert: false,
-          doc_updated_at: doc.updated_at ?? now,
-          created_at: now,
-          updated_at: now,
-        });
+        if (!existing.has(pendingId(table, doc.id))) entries.push(newEntry(table, doc, now));
       }
       if (entries.length === 0) continue;
       const { error } = await this.collection.bulkInsert(entries);
@@ -234,15 +236,27 @@ export class PendingChanges {
   }
 
   /** Another device took over the match: nothing unsent from this device will upload. */
-  async supersedeMatch(matchId: string): Promise<void> {
-    const docs = await this.collection
-      .find({ selector: { match_id: matchId, status: { $in: ["pending", "rejected"] } } })
-      .exec();
-    await Promise.all(
-      docs.map((doc) =>
-        doc.incrementalPatch({ status: "superseded", error_code: "scorer_mismatch", error_params: null, updated_at: this.now() })
-      )
-    );
+  supersedeMatch(matchId: string): Promise<void> {
+    return this.restate(matchId, ["pending", "rejected"], { status: "superseded", error_code: "scorer_mismatch", error_params: null });
+  }
+
+  /** This device's record is the one that is kept: what a takeover had put aside is unsent again. */
+  reviveMatch(matchId: string): Promise<void> {
+    return this.restate(matchId, ["superseded"], { status: "pending", attempts: 0, error_code: null, error_params: null });
+  }
+
+  /** The server refused the whole record of this device: it waits here, with the reason, for the person's retry. */
+  rejectMatch(matchId: string, error: ClassifiedError): Promise<void> {
+    return this.restate(matchId, ["pending", "superseded"], {
+      status: "rejected",
+      error_code: error.code,
+      error_params: error.params ?? null,
+    });
+  }
+
+  private async restate(matchId: string, from: PendingStatus[], patch: Partial<PendingChange>): Promise<void> {
+    const docs = await this.collection.find({ selector: toSelector({ matchId, statuses: from }) }).exec();
+    await Promise.all(docs.map((doc) => doc.incrementalPatch({ ...patch, updated_at: this.now() })));
   }
 
   /** Counts a failure that connectivity can't explain; returns the attempts so far. */
@@ -376,53 +390,24 @@ export class PendingChanges {
   }
 
   /**
-   * Replaces these entries: exactly these rows are unsent from now on, whatever their entries said (a settlement kept
-   * this device's record, so even superseded rows upload). One storage write, so it is done whole or not at all.
+   * The server has all these rows, in these versions (`updated_at` by entry id): the bulk form of `onSent`. The entry
+   * of a row edited since then stays, but the row exists on the server now. One storage write; an entry written
+   * meanwhile is left as it is.
    */
-  async replaceEntries(
-    previous: PendingChange[],
-    unsent: ReadonlyArray<{ table: MatchCollectionName; doc: PendingDoc; onServer: boolean }>
-  ): Promise<void> {
+  async uploadedTogether(versions: ReadonlyMap<string, string>): Promise<void> {
+    const entries = await this.collection.storageInstance.findDocumentsById([...versions.keys()], false);
+    if (entries.length === 0) return;
     const now = this.now();
-    const next = new Map<string, PendingChange>(
-      unsent.map(({ table, doc, onServer }) => {
-        const id = pendingId(table, doc.id);
-        const entry: PendingChange = {
-          id,
-          table_name: table,
-          doc_id: doc.id,
-          match_id: matchIdOf(table, doc),
-          status: "pending",
-          attempts: 0,
-          error_code: null,
-          error_params: null,
-          never_uploaded: !onServer,
-          is_insert: !onServer,
-          doc_updated_at: doc.updated_at ?? now,
-          created_at: now,
-          updated_at: now,
-        };
-        return [id, entry];
-      })
-    );
-    const ids = [...new Set([...previous.map((entry) => entry.id), ...next.keys()])];
-    if (ids.length === 0) return;
-    const stored = new Map(
-      (await this.collection.storageInstance.findDocumentsById(ids, true)).map((entry) => [entry.id, entry])
-    );
-    const rows: BulkWriteRow<PendingChange>[] = [];
-    for (const id of ids) {
-      const before = stored.get(id);
-      const entry = next.get(id);
-      if (entry) {
-        const document = { ...entry, _deleted: false, _attachments: {}, _meta: before?._meta ?? { lwt: 0 }, _rev: before?._rev ?? "" };
-        rows.push({ previous: before, document });
-      } else if (before && !before._deleted) {
-        rows.push({ previous: before, document: { ...before, _deleted: true } });
-      }
-    }
-    const { error } = await this.collection.storageInstance.bulkWrite(rows, "sync-replace-entries");
-    if (error.length > 0) throw new Error(`could not write ${error.length} pending entries (status ${error[0].status})`);
+    const rows: BulkWriteRow<PendingChange>[] = entries.map((previous) => {
+      const sent = (isoToMicros(versions.get(previous.id)) ?? 0) >= (isoToMicros(previous.doc_updated_at) ?? 0);
+      const document = sent
+        ? { ...previous, _deleted: true }
+        : { ...previous, status: "pending" as const, is_insert: false, never_uploaded: false, updated_at: now };
+      return { previous, document };
+    });
+    const { error } = await this.collection.storageInstance.bulkWrite(rows, "sync-uploaded-together");
+    const failed = error.find((writeError) => writeError.status !== 409);
+    if (failed) throw new Error(`could not write ${error.length} pending entries (status ${failed.status})`);
   }
 
   count(filter: PendingFilter = {}): Promise<number> {
@@ -493,24 +478,8 @@ export class PendingChanges {
       await existing.incrementalModify(apply);
       return;
     }
-    const entry: PendingChange = {
-      id,
-      table_name: table,
-      doc_id: doc.id,
-      match_id: matchIdOf(table, doc),
-      status: "pending",
-      attempts: 0,
-      error_code: null,
-      error_params: null,
-      never_uploaded: false,
-      is_insert: false,
-      doc_updated_at: doc.updated_at ?? now,
-      created_at: now,
-      updated_at: now,
-      ...patch,
-    };
     try {
-      await this.collection.insert(entry);
+      await this.collection.insert(newEntry(table, doc, now, patch));
     } catch (error) {
       // Written concurrently by another hook call: patch that entry instead.
       const again = await this.collection.findOne(id).exec();

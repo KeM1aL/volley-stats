@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { changedElsewhere, isMoreComplete, type MatchRecord } from "@/lib/rxdb/sync/match-record";
+import { changedElsewhere, completeness, goesFurther, type MatchRecord } from "@/lib/rxdb/sync/match-record";
+import type { ScoringRules } from "@/lib/matches/set-winner";
 import { aPlayerStat, aScorePoint, aSet, anEvent, HOME_TEAM_ID } from "../helpers/fixtures";
 
 const MATCH = "20000000-0000-4000-8000-000000000001";
@@ -26,6 +27,9 @@ function played(...sets: string[]): MatchRecord {
   });
   return record;
 }
+
+const isMoreComplete = (here: MatchRecord, server: MatchRecord, rules: ScoringRules | null) =>
+  goesFurther(completeness(here, server, rules), completeness(server, here, rules));
 
 const copy = (record: MatchRecord): MatchRecord => structuredClone(record);
 
@@ -86,20 +90,6 @@ describe("the more complete of two records", () => {
     expect(isMoreComplete(here, server, FORMAT)).toBe(true);
   });
 
-  // This device's record replaces the other one row by row: a cut upload leaves both on the server.
-  it("does not count what this device already uploaded of its own record for the other one", () => {
-    const theirs = played("HAHAHA", "HA");
-    const mine = played("HAHAH", "HAHA");
-    const server = copy(theirs);
-    server.sets.push(...copy(mine).sets);
-    // Its second set is already there: with the other record's first set, that makes 10 rallies.
-    server.score_points.push(...copy(mine).score_points.slice(5));
-    const here = copy(mine);
-    here.sets.push(...theirs.sets.map((row) => ({ ...row, _deleted: true })));
-    here.score_points.push(...theirs.score_points.map((row) => ({ ...row, _deleted: true })));
-    expect(isMoreComplete(here, server, FORMAT)).toBe(true);
-  });
-
   it("counts the other record whole when it went on before this device uploaded anything", () => {
     const server = played("HAHAHA", "HAHA");
     const here = played("HAHAH", "HAHA");
@@ -108,7 +98,7 @@ describe("the more complete of two records", () => {
     expect(isMoreComplete(here, server, FORMAT)).toBe(false);
   });
 
-  it("counts for both the points recorded before they parted, after a cut upload too", () => {
+  it("counts for both the points recorded before they parted", () => {
     const start = played("HAHA");
     const go = (rallies: number) => {
       const record = copy(start);
@@ -119,10 +109,9 @@ describe("the more complete of two records", () => {
     };
     const theirs = go(3);
     const mine = go(2);
-    const server = copy(theirs);
-    server.score_points.push(...copy(mine).score_points.slice(4));
     mine.score_points.push(...theirs.score_points.slice(4).map((row) => ({ ...row, _deleted: true })));
-    expect(isMoreComplete(mine, server, FORMAT)).toBe(false);
+    expect(isMoreComplete(mine, theirs, FORMAT)).toBe(false);
+    expect(isMoreComplete(go(4), theirs, FORMAT)).toBe(true);
   });
 
   it("still counts a point of the server that this device undid", () => {

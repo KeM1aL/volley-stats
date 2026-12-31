@@ -240,12 +240,12 @@ describe("scoring device claim", () => {
     const set = await a.startSet(matchId);
     await a.settle(matchId);
     const holderRequests = () => server.log.filter((entry) => entry.table === "rpc:get_match_scorer").length;
-    expect(holderRequests()).toBe(0);
+    const before = holderRequests();
     await takenOverDuringUpload(a, async () => {
       for (let n = 1; n <= 4; n++) await a.recordPoint(matchId, set.id, n);
       await a.db.events.insert(anEvent(matchId, set.id) as any);
     });
-    await holdsFor(() => holderRequests() === 1, 300, "the holder is asked once");
+    await holdsFor(() => holderRequests() === before + 1, 300, "the holder is asked once");
   });
 
   it("does not keep tracking a match whose claim the server refuses", async () => {

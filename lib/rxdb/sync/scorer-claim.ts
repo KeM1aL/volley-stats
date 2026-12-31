@@ -13,6 +13,8 @@ export interface ScorerInfo {
 export interface ClaimResult {
   claimed: boolean;
   holder: ScorerInfo;
+  /** This device's record goes further than the holder's, but it no longer takes scoring by itself. */
+  personDecides?: true;
 }
 
 export class ScorerRpcError extends Error {
