@@ -684,6 +684,46 @@ describe("settling a match", () => {
     });
   });
 
+  describe("a match recorded without network that the server refuses afterwards", () => {
+    const codes = async () =>
+      Object.fromEntries((await d.pending.ofMatch(matchId)).map((entry) => [`${entry.table_name} ${entry.status}`, entry.error_code]));
+    const goesQuiet = async () => {
+      await d.settle(matchId);
+      const asked = server.log.length;
+      await holdsFor(() => server.log.length === asked, 300, "the server is not asked again");
+    };
+
+    it("because it was deleted: every row ends refused, with its reason", async () => {
+      await d.scoreMatch(matchId);
+      d.goOffline();
+      const set = await d.startSet(matchId);
+      await score(set.id, 3);
+      await d.db.events.insert(anEvent(matchId, null) as any);
+      await until("pending-force");
+      server.hardDelete("matches", matchId);
+      d.goOnline();
+      await waitFor(async () => (await d.pending.count({ matchId, statuses: ["rejected"] })) === 8, { message: "all rows refused" });
+      expect(await codes()).toMatchObject({ "sets rejected": "too_many_attempts", "score_points rejected": "parent_rejected" });
+      await goesQuiet();
+    });
+
+    it("because this person may no longer score it: another device keeps it, and nothing is lost here", async () => {
+      await d.scoreMatch(matchId);
+      d.goOffline();
+      const set = await d.startSet(matchId);
+      await score(set.id, 3);
+      await until("pending-force");
+      otherDeviceScores(1);
+      server.hideFromUpdates("matches", () => true);
+      d.goOnline();
+      await until("lost");
+      await waitFor(() => !d.manager.isTracking(matchId), { message: "replications stopped" });
+      expect(await d.pending.count({ matchId, statuses: ["superseded"] })).toBe(7);
+      expect(await d.db.score_points.find({ selector: { match_id: matchId } }).exec()).toHaveLength(3);
+      expect(live("score_points")).toHaveLength(1);
+    });
+  });
+
   describe("telling the device whose record was replaced", () => {
     it("is true once a point it shows was deleted by the kept record", async () => {
       await d.scoreMatch(matchId);
@@ -700,6 +740,21 @@ describe("settling a match", () => {
       expect(await d.manager.wasReplaced(matchId)).toBe(false);
       server.seed("score_points", { ...second, _deleted: true });
       expect(await d.manager.wasReplaced(matchId)).toBe(true);
+    });
+
+    it("is true for a finished match, which is opened without asking for scoring", async () => {
+      await d.scoreMatch(matchId);
+      const set = await d.startSet(matchId);
+      await score(set.id, 2);
+      await d.db.matches.findOne(matchId).update({ $set: { status: "completed" } });
+      await d.settle(matchId);
+      for (const point of live("score_points")) server.seed("score_points", { ...point, _deleted: true });
+      otherDeviceScores(5);
+      await d.openMatch(matchId);
+      await until("lost");
+      expect(await d.manager.tracked.entry(matchId)).toMatchObject({ lostTo: { name: "Sam" } });
+      expect(await d.manager.wasReplaced(matchId)).toBe(true);
+      expect(await d.db.score_points.find({ selector: { match_id: matchId } }).exec(), "the points it shows").toHaveLength(5);
     });
 
     describe("when the other record is on the server before this device knows it lost scoring", () => {
@@ -742,21 +797,6 @@ describe("settling a match", () => {
         await reopen();
         await until("lost");
         expect(await d.db.score_points.find({ selector: { match_id: matchId } }).exec(), "the points it shows").toHaveLength(5);
-    it("is true for a finished match, which is opened without asking for scoring", async () => {
-      await d.scoreMatch(matchId);
-      const set = await d.startSet(matchId);
-      await score(set.id, 2);
-      await d.db.matches.findOne(matchId).update({ $set: { status: "completed" } });
-      await d.settle(matchId);
-      for (const point of live("score_points")) server.seed("score_points", { ...point, _deleted: true });
-      otherDeviceScores(5);
-      await d.openMatch(matchId);
-      await until("lost");
-      expect(await d.manager.tracked.entry(matchId)).toMatchObject({ lostTo: { name: "Sam" } });
-      expect(await d.manager.wasReplaced(matchId)).toBe(true);
-      expect(await d.db.score_points.find({ selector: { match_id: matchId } }).exec(), "the points it shows").toHaveLength(5);
-    });
-
         expect(await d.manager.wasReplaced(matchId)).toBe(false);
       });
     });

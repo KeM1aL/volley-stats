@@ -503,6 +503,8 @@ export class FakeSupabaseServer {
     if (!match) return fail(400, "P0002", "match_not_found");
     if (call.name === "get_match_scorer") return ok(this.scorerInfo(match));
     if (call.name === "claim_match_scorer") {
+      // Its SELECT ... FOR UPDATE only finds the matches this user may update.
+      if (this.updateHidden.get("matches")?.predicate(match)) return fail(400, "P0002", "match_not_found");
       const free = !match.scorer_device_id || match.scorer_device_id === call.params.p_device_id;
       if (free || call.params.p_force) {
         const now = this.now();
