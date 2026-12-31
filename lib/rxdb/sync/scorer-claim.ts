@@ -52,7 +52,7 @@ type ScorerRow = {
   last_activity_at: string | null;
 };
 
-function toScorerInfo(row: ScorerRow): ScorerInfo {
+export function toScorerInfo(row: ScorerRow): ScorerInfo {
   return {
     deviceId: row.scorer_device_id ?? null,
     userId: row.scorer_user_id ?? null,

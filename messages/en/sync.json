@@ -25,6 +25,9 @@
     "deleted_on_server": "This record was deleted on the server.",
     "parent_rejected": "A change it depends on ({table}) couldn't be saved.",
     "too_many_attempts": "It couldn't be saved after repeated attempts.",
+    "too_slow": "The connection is too slow to send the whole score. It stays on this device.",
+    "not_stored": "The server didn't keep the score as it was sent. It stays on this device.",
+    "server_outdated": "The server isn't ready for this version of the app yet. The score stays on this device.",
     "scorer_mismatch": "Another device took over scoring.",
     "unknown": "Unknown server error."
   },
@@ -52,6 +55,7 @@
     "offlineConfirm": "Score on this device",
     "takenOverBanner": "Scoring was taken over by {name} on {device} at {time}.",
     "replacedBanner": "{name} took scoring back on {device} at {time}. That score was more complete and replaced the one recorded here.",
+    "scoredTwiceBanner": "{name} is also scoring this match on {device}. This device's score goes further but isn't on the server: choose which device goes on.",
     "takeBackTitle": "Take scoring back?",
     "takeBackBody": "If this device recorded more of the match than {name}, its score is kept and replaces the other one. Otherwise this device continues from the score on the server, and what it hadn't uploaded is discarded.",
     "takeBackConfirm": "Take scoring back",

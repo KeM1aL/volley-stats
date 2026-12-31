@@ -25,6 +25,9 @@
     "deleted_on_server": "Questo record è stato eliminato sul server.",
     "parent_rejected": "Dipende da un elemento ({table}) che non è stato possibile salvare.",
     "too_many_attempts": "Impossibile salvare dopo vari tentativi.",
+    "too_slow": "La connessione è troppo lenta per inviare tutto il punteggio. Resta su questo dispositivo.",
+    "not_stored": "Il server non ha conservato il punteggio così come è stato inviato. Resta su questo dispositivo.",
+    "server_outdated": "Il server non è ancora pronto per questa versione dell'app. Il punteggio resta su questo dispositivo.",
     "scorer_mismatch": "Un altro dispositivo ha preso in carico il punteggio.",
     "unknown": "Errore sconosciuto del server."
   },
@@ -52,6 +55,7 @@
     "offlineConfirm": "Segna su questo dispositivo",
     "takenOverBanner": "Il punteggio è stato preso in carico da {name} su {device} alle {time}.",
     "replacedBanner": "{name} ha ripreso il controllo su {device} alle {time}. Quel punteggio era più completo e ha sostituito quello registrato qui.",
+    "scoredTwiceBanner": "Anche {name} sta segnando questa partita su {device}. Il punteggio di questo dispositivo è più completo ma non è sul server: scegli quale dispositivo continua.",
     "takeBackTitle": "Riprendere il punteggio?",
     "takeBackBody": "Se questo dispositivo ha registrato una parte più ampia della partita rispetto a {name}, il suo punteggio viene mantenuto e sostituisce l'altro. Altrimenti continua dal punteggio sul server e ciò che non aveva inviato viene eliminato.",
     "takeBackConfirm": "Riprendi il punteggio",

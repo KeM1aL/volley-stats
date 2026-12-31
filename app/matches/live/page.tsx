@@ -148,6 +148,8 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const [claimBusy, setClaimBusy] = useState(false);
   const [tracked, setTracked] = useState<TrackedMatch | null>(null);
   const lost = tracked?.claim === "lost";
+  // Scored here and on another device: this one no longer takes scoring by itself, and goes on recording meanwhile.
+  const scoredTwice = tracked?.claim === "pending-force" ? tracked.lostTo : null;
   // Asked here once: the banner is on the page twice (desktop and mobile panels).
   const replaced = useRecordReplaced(matchId, lost);
   // The match on this device is being replaced by the server's record.
@@ -196,7 +198,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
    */
   const ensureScorerClaim = useCallback(async (budgetMs: number, isCurrent: () => boolean) => {
     if (!db) return;
-    const currentClaim = async () => (await db.syncManager.tracked.entry(matchId))?.claim ?? null;
+    const currentClaim = () => db.syncManager.claimOf(matchId, SERVER_CHECK_BUDGET_MS);
     if (navigator.onLine) {
       const asking = askToScore(db.syncManager, matchId);
       const answer = await settleWithin(asking, budgetMs);
@@ -734,9 +736,16 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         </Alert>
       );
     }
-    if (lost) return <TakenOverBanner holder={tracked.lostTo} replaced={replaced} onTakeBack={() => void takeScoring()} />;
+    if (lost) {
+      const state = replaced ? "replaced" : "taken-over";
+      return <TakenOverBanner holder={tracked.lostTo} state={state} onTakeBack={() => void takeScoring()} />;
+    }
     return null;
   };
+  // Doesn't keep this device from scoring: shown above everything else.
+  const scoredTwiceNotice = scoredTwice && !claimPrompt && !claimBusy && (
+    <TakenOverBanner holder={scoredTwice} state="scored-twice" onTakeBack={() => void takeScoring()} />
+  );
 
   const claimDialog = (
     <ScorerClaimDialog
@@ -750,6 +759,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   if (matchState.match.status === "completed") {
     return (
       <div className="space-y-1">
+        {scoredTwiceNotice}
         {renderClaimNotice()}
         {claimDialog}
         <div className="w-full ml-auto">
@@ -959,6 +969,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       </div>
 
       <LandscapeHint matchId={matchId} />
+      {scoredTwiceNotice}
 
       {/* Row 2: Content - Responsive Layout */}
       <div className="flex-1 overflow-hidden">

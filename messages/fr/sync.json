@@ -25,6 +25,9 @@
     "deleted_on_server": "Cet élément a été supprimé sur le serveur.",
     "parent_rejected": "Dépend d'un élément ({table}) qui n'a pas pu être enregistré.",
     "too_many_attempts": "Impossible d'enregistrer après plusieurs tentatives.",
+    "too_slow": "La connexion est trop lente pour envoyer tout le score. Il reste sur cet appareil.",
+    "not_stored": "Le serveur n'a pas gardé le score tel qu'il a été envoyé. Il reste sur cet appareil.",
+    "server_outdated": "Le serveur n'est pas encore prêt pour cette version de l'application. Le score reste sur cet appareil.",
     "scorer_mismatch": "Un autre appareil a repris la saisie.",
     "unknown": "Erreur inconnue du serveur."
   },
@@ -52,6 +55,7 @@
     "offlineConfirm": "Saisir sur cet appareil",
     "takenOverBanner": "La saisie a été reprise par {name} sur {device} à {time}.",
     "replacedBanner": "{name} a repris la saisie sur {device} à {time}. Ce score était plus complet et a remplacé celui saisi ici.",
+    "scoredTwiceBanner": "{name} saisit aussi ce match sur {device}. Le score de cet appareil est plus complet mais n'est pas sur le serveur : choisissez l'appareil qui continue.",
     "takeBackTitle": "Reprendre la saisie ?",
     "takeBackBody": "Si cet appareil a saisi une plus grande partie du match que {name}, son score est gardé et remplace l'autre. Sinon, cet appareil continue à partir du score du serveur, et ce qu'il n'avait pas envoyé est supprimé.",
     "takeBackConfirm": "Reprendre la saisie",

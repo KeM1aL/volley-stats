@@ -387,17 +387,18 @@ describe("settling a match", () => {
 
     it("gives way for good when the other device's record became the longer one", async () => {
       await scoreOffline(5);
-      otherDeviceScores(3);
-      server.hang("score_points", (query) => query.op !== "select");
+      const set = otherDeviceScores(3);
+      server.hang("rpc:replace_match_record");
       d.goOnline();
-      await waitFor(() => server.hungCount > 0, { message: "the upload under way" });
+      await waitFor(() => server.hungCount > 0, { message: "the record on its way" });
       await d.restart();
+      otherDeviceScores(6, { set, from: 4 });
       server.releaseHung();
-      otherDeviceScores(9);
       await d.signIn();
       await until("lost");
       await holdsFor(() => holder() === "device-b", 300, "the other device keeps scoring");
       expect(await d.pending.count({ matchId })).toBe(0);
+      expectOneRecord(9);
     });
   });
 

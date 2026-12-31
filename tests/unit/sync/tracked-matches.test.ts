@@ -52,12 +52,35 @@ describe("tracked matches", () => {
     expect(await may({ won: true, rallies: 5 })).toBe(true);
   });
 
-  it("forgets which claim a record was uploaded under once the claim changes", async () => {
+  it("no longer says that a record replaces another one once the claim changes", async () => {
     await tracked.track("m1", "user-1");
-    await tracked.replaceRecord("m1", "2026-10-07T10:00:00.000Z");
-    expect(await tracked.entry("m1")).toMatchObject({ claim: "pending-force", replacingSince: "2026-10-07T10:00:00.000Z" });
+    await tracked.replaceRecord("m1");
+    expect(await tracked.entry("m1")).toMatchObject({ claim: "pending-force", replacing: true });
     await tracked.setClaim("m1", "held");
-    expect(await tracked.entry("m1")).not.toHaveProperty("replacingSince");
+    expect(await tracked.entry("m1")).not.toHaveProperty("replacing");
+  });
+
+  it("says who else scores a match left to the person, until that is settled", async () => {
+    const holder = { deviceId: "device-b", userId: null, name: "Sam", deviceLabel: "iPad", claimedAt: null, lastActivityAt: null };
+    await tracked.track("m1", "user-1");
+    await tracked.leftToPerson("m1", holder);
+    expect((await tracked.entry("m1"))?.lostTo).toBeNull();
+    await tracked.setClaim("m1", "pending-force");
+    await tracked.leftToPerson("m1", holder);
+    expect(await tracked.entry("m1")).toMatchObject({ claim: "pending-force", lostTo: { name: "Sam" } });
+    await tracked.replaceRecord("m1");
+    expect((await tracked.entry("m1"))?.lostTo).toBeNull();
+  });
+
+  it("removes a match only if what the caller saw of it still holds", async () => {
+    await tracked.track("m1", "user-1", "2020-01-01T00:00:00.000Z");
+    const isOld = (entry: { lastOpenedAt: string }) => entry.lastOpenedAt < "2021";
+    await tracked.track("m1", "user-1");
+    await tracked.remove("m1", isOld);
+    expect(await tracked.entry("m1")).not.toBeNull();
+    await tracked.track("m1", "user-1", "2020-01-01T00:00:00.000Z");
+    await tracked.remove("m1", isOld);
+    expect(await tracked.entry("m1")).toBeNull();
   });
 
   it("removes a match", async () => {

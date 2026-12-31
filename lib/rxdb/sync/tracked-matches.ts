@@ -19,6 +19,10 @@ export interface TrackedMatch {
   /** null: never claimed (just opened, or seeded by the upgrade): read-only, but its unsent rows upload. */
   claim: ClaimState | null;
   lastOpenedAt: string;
+  /**
+   * Who scores a `lost` match. On a `pending-force` one: another device does, this one no longer takes scoring from it by
+   * itself, and the person has to decide.
+   */
   lostTo: ScorerInfo | null;
   /**
    * Held with a record made without the server, or kept over another device's, that isn't all uploaded yet. If scoring
@@ -28,10 +32,10 @@ export interface TrackedMatch {
   /** Another device's record replaced this one's; until this device holds scoring again. */
   replaced?: true;
   /**
-   * This device's record is being uploaded over another one, under the claim made at this time (the server's). While
-   * the server still names that claim nobody else recorded anything, so the upload goes on without comparing again.
+   * This device's record was chosen over another one, and the server may have taken it already (an answer that was lost):
+   * unless somebody recorded something since, what is left goes the same way, whole, not row by row.
    */
-  replacingSince?: string | null;
+  replacing?: true;
   /** The furthest record of the server this device took scoring over by itself, and how many times. */
   tookOver?: { record: Completeness; times: number };
 }
@@ -96,7 +100,7 @@ export class TrackedMatches {
     lostTo: ScorerInfo | null = null,
     { unsentRecord = false }: { unsentRecord?: boolean } = {}
   ): Promise<void> {
-    return this.change(matchId, ({ unsentRecord: _previous, replaced, replacingSince: _done, ...entry }) => ({
+    return this.change(matchId, ({ unsentRecord: _previous, replaced, replacing: _done, ...entry }) => ({
       ...entry,
       claim,
       lostTo,
@@ -118,16 +122,21 @@ export class TrackedMatches {
   }
 
   /**
-   * This device's record is kept and about to be uploaded over the other one. It can go on being written: an upload
-   * that stops midway leaves a match that is scored without the server, as before it.
+   * This device's record is kept and about to replace the other one. It can go on being written: until the server took
+   * it, the match is scored without the server, as before.
    */
-  replaceRecord(matchId: string, claimedAt: string | null): Promise<void> {
+  replaceRecord(matchId: string): Promise<void> {
     return this.change(matchId, ({ replaced: _replaced, ...entry }) => ({
       ...entry,
       claim: "pending-force",
       lostTo: null,
-      replacingSince: claimedAt,
+      replacing: true,
     }));
+  }
+
+  /** Scored here and by `holder`: this device took scoring by itself often enough, the person decides. */
+  leftToPerson(matchId: string, holder: ScorerInfo): Promise<void> {
+    return this.change(matchId, (entry) => (entry.claim === "pending-force" ? { ...entry, lostTo: holder } : entry));
   }
 
   /** This device took scoring by itself from the one whose record goes this far. */
@@ -156,8 +165,10 @@ export class TrackedMatches {
     });
   }
 
-  remove(matchId: string): Promise<void> {
+  /** Stops tracking the match, if `when` still holds of its entry. */
+  remove(matchId: string, when: (entry: TrackedMatch) => boolean = () => true): Promise<void> {
     return this.modify((matches) => {
+      if (!matches[matchId] || !when(matches[matchId])) return matches;
       const { [matchId]: _removed, ...rest } = matches;
       return rest;
     });

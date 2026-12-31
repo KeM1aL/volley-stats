@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { RxCollection, RxDocumentData, WithDeleted } from "rxdb";
+import { nativeSha256, type RxCollection, type RxDocumentData, type WithDeleted } from "rxdb";
 import type { ScoringRules } from "@/lib/matches/set-winner";
 import type { LocalDatabase } from "../collections";
 import { storedRows } from "../stored-rows";
@@ -10,13 +10,12 @@ import {
   completeness,
   goesFurther,
   isLooseEvent,
-  wholeRecord,
+  recordRows,
   type Completeness,
   type MatchRecord,
 } from "./match-record";
 import { matchReplicationIdentifier } from "./match-sync";
 import { pendingId, type PendingChange, type PendingChanges } from "./pending-changes";
-import type { Upload } from "./record-upload";
 import { readAssumedStates, toDocState, writeAssumedStates } from "./replication-meta";
 import { getMatchScorer, type ScorerInfo } from "./scorer-claim";
 import { isoToMicros } from "./timestamps";
@@ -24,8 +23,8 @@ import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
 
 /**
  * Settling a match: this device and the server may each have a record of it, and one of them is kept whole. This file
- * reads both, says which one is kept, what to upload when it is this device's (`uploadsFor`), and rewrites the match
- * here when it is the server's. SyncManager runs it.
+ * reads both, says which one is kept, and brings the match here in line with the server once it has the kept one.
+ * SyncManager runs it; replace-record.ts sends this device's.
  */
 
 /** Rows per request when reading the server's record. */
@@ -48,8 +47,8 @@ export interface ServerRecord {
   holder: ScorerInfo;
   /** Every row of the match, deleted ones included. */
   rows: MatchRecord;
-  /** The record these rows make: they differ only when the replacement of a record stopped midway (`wholeRecord`). */
-  record: MatchRecord;
+  /** What tells the server which match was read (`seenOf`); null when a row came without a time it was written. */
+  seen: string | null;
   rules: ScoringRules | null;
 }
 
@@ -75,12 +74,27 @@ export async function readServerRecord(
     if (changedSince) continue;
     const formatId = raw.matches[0]?.match_format_id;
     const rules = formatId ? await db.match_formats.findOne(formatId).exec() : null;
-    const whole = wholeRecord(raw, rules);
-    const toLocal = (record: MatchRecord) =>
-      eachTable((table) => record[table].map((row) => toLocalRow(db[table] as unknown as RxCollection<any>, row)));
-    return { holder, rows: await toLocal(raw), record: await toLocal(whole), rules };
+    const rows = await eachTable((table) => raw[table].map((row) => toLocalRow(db[table] as unknown as RxCollection<any>, row)));
+    return { holder, rows, seen: await seenOf(raw), rules };
   }
   throw new Error("the match keeps changing on the server");
+}
+
+/**
+ * The rows read and when each was written, for `replace_match_record` (p_seen), which refuses to replace another match
+ * than this one. The events outside the sets don't count.
+ */
+export async function seenOf(raw: MatchRecord): Promise<string | null> {
+  const lines: string[] = [];
+  for (const table of MATCH_COLLECTIONS) {
+    for (const row of raw[table]) {
+      if (isLooseEvent(table, row)) continue;
+      const written = isoToMicros(row._modified);
+      if (written === null) return null;
+      lines.push(`${table}/${row.id}/${written}`);
+    }
+  }
+  return nativeSha256(lines.sort().join("\n"));
 }
 
 async function readServerTable(
@@ -128,7 +142,7 @@ export interface Comparison {
   changedElsewhere: boolean;
   /** This device's record goes further than the server's, strictly. */
   goesFurther: boolean;
-  /** The record on this device is kept. */
+  /** The record on this device is kept: all of it, or its unsent changes when nobody else recorded anything. */
   keepsHere: boolean;
   /** How far the server's record goes. */
   server: Completeness;
@@ -146,12 +160,14 @@ export async function compareRecords(
 ): Promise<Comparison> {
   const known = await knownDeletedRows(db, matchId, server.rows, rows);
   const changed = changedElsewhere(server.rows, rows, known);
-  const theirs = completeness(server.record, rows, server.rules);
-  const further = goesFurther(completeness(rows, server.record, server.rules), theirs);
+  const theirs = completeness(server.rows, rows, server.rules);
+  const further = goesFurther(completeness(rows, server.rows, server.rules), theirs);
+  // What a takeover had put aside only comes back as a whole record, and one without a set is none.
+  const nothingLeft = entries.some((entry) => entry.status === "superseded") && recordRows(rows).sets.length === 0;
   return {
     changedElsewhere: changed,
     goesFurther: further,
-    keepsHere: entries.length > 0 && (!changed || further),
+    keepsHere: entries.length > 0 && (!changed || further) && !nothingLeft,
     server: theirs,
   };
 }
@@ -175,69 +191,10 @@ async function knownDeletedRows(
 }
 
 /**
- * The server's rows once this device's record has replaced the other one: every row of it, and the rows only the other
- * record has marked deleted, never erased. Their time is left as the server has it: that is how the replaced device
- * recognizes a replaced point (an undo moves it).
- */
-export function recordToUpload(server: MatchRecord, { rows, entries }: LocalRecord): MatchRecord {
-  const ofTable = (table: Exclude<MatchCollectionName, "matches">) => {
-    const onServer = byId(server[table]);
-    const here = byId(rows[table]);
-    const onlyThere = server[table].filter((row) => !here.has(row.id)).map((row) => ({ ...row, _deleted: true }));
-    // A row removed before it was ever uploaded is nobody's business.
-    const mine = rows[table].filter((row) => !row._deleted || onServer.get(row.id)?._deleted === false);
-    return [...onlyThere, ...mine.map((row) => toDocState(row as RxDocumentData<any>))].filter((row) => !isLooseEvent(table, row));
-  };
-  const [theirs] = server.matches;
-  const [mine] = rows.matches;
-  const matchUnsent = entries.some((entry) => entry.table_name === "matches");
-  return {
-    matches: theirs && mine ? [mergedMatch(theirs, mine, matchUnsent)] : [],
-    sets: ofTable("sets"),
-    player_stats: ofTable("player_stats"),
-    score_points: ofTable("score_points"),
-    events: ofTable("events"),
-  };
-}
-
-/**
- * The requests that turn the server's rows into `target`, in their order. Each one passes whole or not at all, so
- * wherever they stop the server has one of the two records whole, and at most statistics and events of both:
- * 1. the new sets, still marked deleted: nothing shows, and the rows below can refer to them;
- * 2. and 3. the statistics and events only the new record has;
- * 4. all the points, new and removed: from here on the server's record is the new one (`wholeRecord`);
- * 5. and 6. the match row, then the sets, shown and removed. The sets last: until then it can be told that 5 is missing;
- * 7. and 8. the other changes of the statistics and events, the removed ones above all.
- */
-export function uploadsFor(server: MatchRecord, target: MatchRecord): Upload[] {
-  const differing = (table: MatchCollectionName) => {
-    const onServer = byId(server[table]);
-    const rows = target[table].filter((row) => !docsEqual(row, onServer.get(row.id)));
-    const isAdded = (row: WithDeleted<any>) => !row._deleted && onServer.get(row.id)?._deleted !== false;
-    return { rows, added: rows.filter(isAdded), others: rows.filter((row) => !isAdded(row)) };
-  };
-  const setsOnServer = byId(server.sets);
-  const newSets = target.sets.filter((set) => !set._deleted && !setsOnServer.has(set.id));
-  const stats = differing("player_stats");
-  const events = differing("events");
-  const uploads: Upload[] = [
-    { table: "sets", rows: newSets.map((set) => ({ ...set, _deleted: true })), create: true },
-    { table: "player_stats", rows: stats.added },
-    { table: "events", rows: events.added },
-    { table: "score_points", rows: differing("score_points").rows },
-    { table: "matches", rows: differing("matches").rows },
-    { table: "sets", rows: differing("sets").rows },
-    { table: "player_stats", rows: stats.others },
-    { table: "events", rows: events.others },
-  ];
-  return uploads.filter((upload) => upload.rows.length > 0);
-}
-
-/**
  * The match row holds more than the score: its status and its set totals follow the record that is kept, the rest
  * (date, place, ...) is the server's, with the players added late here.
  */
-function mergedMatch(theirs: WithDeleted<any>, mine: WithDeleted<any>, hasEntry: boolean): WithDeleted<any> {
+export function mergedMatch(theirs: WithDeleted<any>, mine: WithDeleted<any>, hasEntry: boolean): WithDeleted<any> {
   const withMine = (field: "home_available_players" | "away_available_players") => ({
     [field]: hasEntry && mine[field] ? [...new Set([...(theirs[field] ?? []), ...mine[field]])] : theirs[field],
   });
@@ -286,8 +243,8 @@ export async function mergeMatchRow(
 }
 
 /**
- * The server was read again and holds the whole of `sent`, this device's record: its rows are not unsent any more, and
- * the replication knows it. What was recorded since then is left to the replication, as an edit of what was sent. The
+ * The server has taken `sent`, this device's record, and was read since: its rows are not unsent any more, and the
+ * replication knows it. What was recorded since then is left to the replication, as an edit of what was sent. The
  * match's replications must be stopped. Returns whether the match here changed.
  */
 export async function recordUploaded(
@@ -298,13 +255,16 @@ export async function recordUploaded(
   sent: LocalRecord
 ): Promise<boolean> {
   const versions = new Map<string, string>();
+  const record = recordRows(sent.rows);
   for (const table of MATCH_COLLECTIONS) {
     if (table === "matches") continue;
+    const inRecord = new Set(record[table].map((row) => row.id));
     const onServer = byId(server[table]);
     const rows = sent.rows[table].filter((row) => !isLooseEvent(table, row));
     for (const row of rows) versions.set(pendingId(table, row.id), row.updated_at);
-    // Not on the server: removed before it was ever uploaded. Known as it is, it never uploads.
-    const states = rows.map((row) => onServer.get(row.id) ?? toDocState(row as RxDocumentData<any>));
+    // The rows that are not in the record (removed here, or left of a removed set) are known as they are: they never
+    // upload, and the server's version of those it has comes with the next pull.
+    const states = rows.map((row) => (inRecord.has(row.id) && onServer.get(row.id)) || toDocState(row as RxDocumentData<any>));
     await writeAssumedStates(db, db[table] as unknown as RxCollection<any>, matchReplicationIdentifier(table, matchId), states);
   }
   await pending.uploadedTogether(versions);

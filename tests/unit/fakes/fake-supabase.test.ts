@@ -135,16 +135,13 @@ describe("fake supabase server", () => {
     const { server, client, matchId } = setup();
     const sets = [1, 2].map((set_number) => aSet(matchId, { set_number }));
     server.denyWrites("sets", (row) => row.set_number === 2);
-    expect((await client.from("sets").upsert(sets, { onConflict: "id" }).select("id")).error?.code).toBe("42501");
+    expect((await client.from("sets").insert(sets)).error?.code).toBe("42501");
     server.allowWrites("sets");
-    expect((await client.from("sets").upsert([sets[0], { ...sets[1], match_id: MISSING_TEAM }], { onConflict: "id" }).select("id")).error?.code).toBe("23503");
+    expect((await client.from("sets").insert([sets[0], { ...sets[1], match_id: MISSING_TEAM }])).error?.code).toBe("23503");
     expect(server.rows("sets")).toEqual([]);
-    expect((await client.from("sets").upsert(sets, { onConflict: "id" }).select("id")).data).toHaveLength(2);
-    // One moment for all of them, and an existing row is updated.
-    await client.from("sets").upsert(sets.map((set) => ({ ...set, home_score: 4 })), { onConflict: "id" });
+    expect((await client.from("sets").insert(sets).select("id")).data).toHaveLength(2);
     const rows = server.rows("sets");
-    expect(rows.map((row) => row.home_score)).toEqual([4, 4]);
-    expect(rows[0]._modified).toBe(rows[1]._modified);
+    expect(rows[0]._modified, "one moment for all of them").toBe(rows[1]._modified);
     expect((await client.from("sets").insert([aSet(matchId, { set_number: 3 }), sets[0]])).error?.code).toBe("23505");
     expect(server.rows("sets")).toHaveLength(2);
   });
@@ -153,7 +150,7 @@ describe("fake supabase server", () => {
     const { server, client, matchId } = setup();
     const sets = [1, 2].map((set_number) => aSet(matchId, { set_number }));
     server.ignoreWrites("sets", (row) => row.set_number === 2);
-    const response = await client.from("sets").upsert(sets, { onConflict: "id" }).select("id");
+    const response = await client.from("sets").insert(sets).select("id");
     expect(response.error).toBeNull();
     expect((response.data as { id: string }[]).map((row) => row.id)).toEqual([sets[0].id]);
     expect(server.rows("sets")).toHaveLength(1);

@@ -25,6 +25,9 @@
     "deleted_on_server": "Este registo foi eliminado no servidor.",
     "parent_rejected": "Depende de um registo ({table}) que não pôde ser guardado.",
     "too_many_attempts": "Não foi possível guardar após várias tentativas.",
+    "too_slow": "A ligação é demasiado lenta para enviar toda a pontuação. Fica neste dispositivo.",
+    "not_stored": "O servidor não guardou a pontuação tal como foi enviada. Fica neste dispositivo.",
+    "server_outdated": "O servidor ainda não está pronto para esta versão da aplicação. A pontuação fica neste dispositivo.",
     "scorer_mismatch": "Outro dispositivo assumiu o registo.",
     "unknown": "Erro desconhecido do servidor."
   },
@@ -52,6 +55,7 @@
     "offlineConfirm": "Registar neste dispositivo",
     "takenOverBanner": "O registo foi assumido por {name} em {device} às {time}.",
     "replacedBanner": "{name} voltou a assumir o registo em {device} às {time}. Essa pontuação era mais completa e substituiu a registada aqui.",
+    "scoredTwiceBanner": "{name} também está a registar esta partida em {device}. A pontuação deste dispositivo é mais completa, mas não está no servidor: escolha que dispositivo continua.",
     "takeBackTitle": "Retomar o registo?",
     "takeBackBody": "Se este dispositivo registou mais da partida do que {name}, a sua pontuação é mantida e substitui a outra. Caso contrário, continua a partir da pontuação do servidor e o que não tinha enviado é descartado.",
     "takeBackConfirm": "Retomar o registo",

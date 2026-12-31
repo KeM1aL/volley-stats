@@ -25,6 +25,9 @@
     "deleted_on_server": "Este registro se eliminó en el servidor.",
     "parent_rejected": "Depende de un registro ({table}) que no se pudo guardar.",
     "too_many_attempts": "No se pudo guardar tras varios intentos.",
+    "too_slow": "La conexión es demasiado lenta para enviar todo el marcador. Se queda en este dispositivo.",
+    "not_stored": "El servidor no guardó el marcador tal como se envió. Se queda en este dispositivo.",
+    "server_outdated": "El servidor aún no está listo para esta versión de la aplicación. El marcador se queda en este dispositivo.",
     "scorer_mismatch": "Otro dispositivo tomó el control del registro.",
     "unknown": "Error desconocido del servidor."
   },
@@ -52,6 +55,7 @@
     "offlineConfirm": "Registrar en este dispositivo",
     "takenOverBanner": "{name} tomó el control del registro en {device} a las {time}.",
     "replacedBanner": "{name} volvió a tomar el control en {device} a las {time}. Ese marcador era más completo y sustituyó al registrado aquí.",
+    "scoredTwiceBanner": "{name} también está registrando este partido en {device}. El marcador de este dispositivo es más completo, pero no está en el servidor: elige qué dispositivo continúa.",
     "takeBackTitle": "¿Recuperar el registro?",
     "takeBackBody": "Si este dispositivo registró más partido que {name}, su marcador se conserva y sustituye al otro. Si no, este dispositivo continúa desde el marcador del servidor y se descarta lo que no había enviado.",
     "takeBackConfirm": "Recuperar el registro",

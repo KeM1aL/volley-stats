@@ -17,18 +17,24 @@ import { Button } from "@/components/ui/button";
 import type { ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
 import { formatTime } from "./format";
 
+const MESSAGES = {
+  "taken-over": "claim.takenOverBanner",
+  replaced: "claim.replacedBanner",
+  "scored-twice": "claim.scoredTwiceBanner",
+} as const;
+
 /**
- * Shown instead of the scoring controls once another device took the match over. Scoring can be
- * taken back after a confirmation: the more complete of the two records is then kept.
+ * Another device scores the match: shown instead of the scoring controls once it took the match over, or above them when
+ * both devices score. Scoring can be taken (back) after a confirmation: the more complete of the two records is then kept.
  */
 export function TakenOverBanner({
   holder,
-  replaced,
+  state,
   onTakeBack,
 }: {
   holder: ScorerInfo | null;
-  /** Its record took the place of the one made here. */
-  replaced: boolean;
+  /** `replaced`: its record took the place of the one made here. `scored-twice`: the match is scored here too. */
+  state: keyof typeof MESSAGES;
   onTakeBack: () => void;
 }) {
   const t = useTranslations("sync");
@@ -38,7 +44,7 @@ export function TakenOverBanner({
     <Alert data-testid="taken-over-banner" className="m-2 w-auto">
       <AlertDescription className="flex flex-col items-start gap-2">
         <span>
-          {t(replaced ? "claim.replacedBanner" : "claim.takenOverBanner", {
+          {t(MESSAGES[state], {
             name,
             device: holder?.deviceLabel ?? "—",
             time: formatTime(holder?.claimedAt) ?? "—",
