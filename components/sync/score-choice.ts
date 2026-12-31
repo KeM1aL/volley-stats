@@ -22,7 +22,7 @@ const show = (scores: BothScores | null, changed: boolean): ChoiceStep =>
   scores ? { kind: "view", view: { scores, changed, error: null } } : { kind: "over", kept: null };
 
 /** The reasons that say more than "it needs a connection". */
-const EXPLAINED = ["server_outdated", "too_slow", "not_stored", "deleted_on_server", "reference_missing", "invalid_data", "rls"];
+const EXPLAINED = ["server_outdated", "too_slow", "not_stored", "deleted_on_server", "reference_missing", "invalid_data", "duplicate", "rls"];
 
 function explain(error: unknown): string {
   if (isClaimForbidden(error)) return "claim.forbiddenBody";

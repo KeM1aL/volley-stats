@@ -59,6 +59,7 @@ const handleUndo = async () => {
 - All match data written locally first (RxDB)
 - No direct network calls during live tracking; replication runs in the background
 - User never blocked by network issues
+- A match scored on two devices waits for a person, who chooses the score to keep; the other one is put aside on the device (see [04-offline-sync.md](04-offline-sync.md#two-scores-one-person-chooses))
 - Replication conflicts resolve to the scoring device's version (`matchConflictHandler` in [lib/rxdb/sync/conflict-handler.ts](lib/rxdb/sync/conflict-handler.ts))
 
 ---

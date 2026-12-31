@@ -17,8 +17,9 @@ export async function readLiveScore(page: Page): Promise<LiveScore> {
   };
 }
 
+/** Nothing is left to send. `set-aside`: a score that was not kept is on this device only, so the badge doesn't say "saved". */
 export async function waitForAllSaved(page: Page, timeout = 60_000): Promise<void> {
-  await expect(page.getByTestId('sync-badge').first()).toHaveAttribute('data-state', 'saved', { timeout });
+  await expect(page.getByTestId('sync-badge').first()).toHaveAttribute('data-state', /^(saved|set-aside)$/, { timeout });
 }
 
 /**
