@@ -1,9 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslations } from "next-intl";
-import { exhaustMap, first, take, timer } from "rxjs";
-import { useLocalDb } from "@/components/providers/local-database-provider";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -19,38 +17,22 @@ import { Button } from "@/components/ui/button";
 import type { ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
 import { formatTime } from "./format";
 
-const REPLACED_CHECK_MS = 5_000;
-const REPLACED_CHECKS = 12;
-
 /**
  * Shown instead of the scoring controls once another device took the match over. Scoring can be
  * taken back after a confirmation: the more complete of the two records is then kept.
  */
 export function TakenOverBanner({
-  matchId,
   holder,
+  replaced,
   onTakeBack,
 }: {
-  matchId: string;
   holder: ScorerInfo | null;
+  /** Its record took the place of the one made here. */
+  replaced: boolean;
   onTakeBack: () => void;
 }) {
   const t = useTranslations("sync");
-  const { localDb } = useLocalDb();
   const [confirming, setConfirming] = useState(false);
-  const [replaced, setReplaced] = useState(false);
-  // The other device first takes scoring, then uploads its record over this one: asked again for a minute.
-  useEffect(() => {
-    if (!localDb) return;
-    const subscription = timer(0, REPLACED_CHECK_MS)
-      .pipe(
-        take(REPLACED_CHECKS),
-        exhaustMap(() => localDb.syncManager.wasReplaced(matchId).catch(() => false)),
-        first(Boolean, false)
-      )
-      .subscribe(setReplaced);
-    return () => subscription.unsubscribe();
-  }, [localDb, matchId]);
   const name = holder?.name ?? t("badge.unknownScorer");
   return (
     <Alert data-testid="taken-over-banner" className="m-2 w-auto">

@@ -44,6 +44,7 @@ import {
   SetSetupCommand,
   SubstitutionCommand,
 } from "@/lib/commands/match-commands";
+import { useRecordReplaced } from "@/hooks/use-record-replaced";
 import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useSetLineup } from "@/hooks/use-set-lineup";
 import { useMatchApi } from "@/hooks/use-match-api";
@@ -147,7 +148,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const [claimBusy, setClaimBusy] = useState(false);
   const [tracked, setTracked] = useState<TrackedMatch | null>(null);
   const lost = tracked?.claim === "lost";
-  // The match on this device is being replaced by the record that is kept, or uploaded over the other one.
+  // Asked here once: the banner is on the page twice (desktop and mobile panels).
+  const replaced = useRecordReplaced(matchId, lost);
+  // The match on this device is being replaced by the server's record.
   const settling = tracked?.claim === "settling";
   // Scoring is this device's but the server's match couldn't be read: blocked, with a retry, until it is.
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -731,7 +734,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         </Alert>
       );
     }
-    if (lost) return <TakenOverBanner matchId={matchId} holder={tracked.lostTo} onTakeBack={() => void takeScoring()} />;
+    if (lost) return <TakenOverBanner holder={tracked.lostTo} replaced={replaced} onTakeBack={() => void takeScoring()} />;
     return null;
   };
 
