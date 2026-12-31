@@ -808,7 +808,8 @@ export class SyncManager {
   private readonly pullGate: MatchSyncDeps["pullGate"] = async (matchId, table, rows) => {
     const claim = (await this.tracked.entry(matchId))?.claim ?? null;
     if (claim === null || claim === "held") {
-      if ((await this.pendingChanges.count({ matchId })) === 0) {
+      // Without a claim, only a row still to be pushed can end the wait.
+      if ((await this.pendingChanges.count({ matchId, statuses: claim === null ? ["pending"] : undefined })) === 0) {
         // Once stored, these rows hide that another device's record replaced this one's.
         const deletedPoints = table === "score_points" && claim === "held" ? rows.filter((row) => row._deleted) : [];
         if (await this.showsPointsDeletedAsTheyWere(deletedPoints)) await this.tracked.recordReplaced(matchId);

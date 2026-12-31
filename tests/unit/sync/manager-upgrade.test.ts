@@ -55,6 +55,23 @@ describe("SyncManager upgrade", () => {
     expect(await d.pending.count({ matchId: suite.matchId() })).toBe(0);
   });
 
+  it("upgrade: a match another device scores goes quiet once the server refused its old rows for good", async () => {
+    const d = await suite.device();
+    const { point } = await leaveRescuableMatch(d, suite.matchId());
+    suite.server().denyWrites("score_points", () => true);
+    await d.signIn();
+    await waitFor(async () => (await d.pending.get("score_points", point.id))?.status === "rejected", { message: "point refused" });
+    await d.settle(suite.matchId());
+    suite.server().setScorer(suite.matchId(), { deviceId: "device-b", name: "Sam" });
+
+    await d.restart();
+    await d.signIn();
+    await d.settle(suite.matchId());
+    const asked = suite.server().log.length;
+    await holdsFor(() => suite.server().log.length === asked, 300, "the server is not asked again");
+    expect(await d.manager.tracked.entry(suite.matchId())).toMatchObject({ claim: null });
+  });
+
   it("upgrade: does not re-create a match deleted on the server", async () => {
     const d = await suite.device();
     const deletedMatchId = "20000000-0000-4000-8000-0000000000dd";
