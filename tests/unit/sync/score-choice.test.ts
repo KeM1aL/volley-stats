@@ -60,7 +60,7 @@ const button = (html: string, id: string) => new RegExp(`<button[^>]*data-testid
 describe("the two scores on screen", () => {
   it("shows both with their numbers, who and on what, and neither preselected", () => {
     const html = render({});
-    for (const text of ["This device", "Sam · iPad", "25-17, 3-4", "25-21, 3-4", ">17<", ">18<", ">21<", ">22<"]) expect(html).toContain(text);
+    for (const text of ["This device", "Sam", "iPad", "25-17, 3-4", "25-21, 3-4", ">17<", ">18<", ">21<", ">22<"]) expect(html).toContain(text);
     expect(html).toContain("This device may still have actions to send.");
     const plain = (tag: string) => tag.replace(/ data-testid="[^"]*"/, "");
     expect(plain(button(html, "keep-here"))).toBe(plain(button(html, "keep-server")));

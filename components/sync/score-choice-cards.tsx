@@ -31,14 +31,14 @@ function Numbers({ summary }: { summary: ScoreSummary }) {
 function ScoreCard({ side, scores, onKeep }: { side: Side; scores: BothScores; onKeep: (side: Side) => void }) {
   const t = useTranslations("sync");
   const { here, server } = scores;
-  const owner =
-    side === "here"
-      ? t("choice.thisDevice")
-      : [server.holder.name ?? t("badge.unknownScorer"), server.holder.deviceLabel].filter(Boolean).join(" · ");
+  const owner = side === "here" ? t("choice.thisDevice") : (server.holder.name ?? t("badge.unknownScorer"));
   return (
     <section className="flex flex-col gap-2 rounded-lg border p-3" data-testid={`score-choice-${side}`}>
       <div className="flex items-start justify-between gap-2">
-        <h3 className="min-w-0 break-words font-semibold">{owner}</h3>
+        <div className="min-w-0 break-words leading-tight">
+          <h3 className="font-semibold">{owner}</h3>
+          {side === "server" && server.holder.deviceLabel && <p className="text-xs text-muted-foreground">{server.holder.deviceLabel}</p>}
+        </div>
         {scores.fuller === side && (
           <Badge variant="outline" className="shrink-0">
             {t("choice.mostComplete")}
@@ -54,7 +54,8 @@ function ScoreCard({ side, scores, onKeep }: { side: Side; scores: BothScores; o
       {side === "here" && here.incomplete && <p className="text-xs text-muted-foreground">{t("choice.incomplete")}</p>}
       <Button
         variant="outline"
-        className="mt-auto w-full"
+        // Always in reach, however little of the card fits on the screen.
+        className="sticky bottom-0 mt-auto w-full shrink-0"
         // The server refuses a score without any set.
         disabled={side === "here" && here.sets.length === 0}
         onClick={() => onKeep(side)}
