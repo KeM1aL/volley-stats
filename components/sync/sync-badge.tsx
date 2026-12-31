@@ -36,7 +36,7 @@ function SupersededLine({ holder }: { holder: ScorerInfo | null }) {
 
 /**
  * Whether this device's match data is on the server (spec section 8).
- * `compact` (live match header) shows the icon only. The "All saved" toast is not here: `AllSavedToast` (in `SyncStatusProvider`) fires it. `fullLabel` (the app's Profile page) always shows the status text, on any width.
+ * `compact` (live match header) shows the icon only. The "All saved" toast is not here: `SyncToasts` (in `SyncStatusProvider`) fires it. `fullLabel` (the app's Profile page) always shows the status text, on any width.
  */
 export function SyncBadge({ compact = false, fullLabel = false }: { compact?: boolean; fullLabel?: boolean }) {
   const t = useTranslations("sync");

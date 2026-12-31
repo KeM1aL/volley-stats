@@ -601,6 +601,23 @@ describe("settling a match", () => {
       await expectServerEqualsDevice(d, matchId);
     });
 
+    it("uploads as soon as the server is found again, not one retry later", async () => {
+      const RETRY_MS = 1000;
+      await d.dispose();
+      d = await suite.device({ syncOptions: { retryTime: RETRY_MS } });
+      await d.signIn();
+      await d.scoreMatch(matchId);
+      d.online = false;
+      const set = await d.startSet(matchId);
+      await until("pending-force");
+      const failures = () => server.log.filter((entry) => entry.table === "rpc:get_match_scorer" && entry.status !== 200).length;
+      await waitFor(() => failures() > 0, { message: "a failed attempt" });
+      d.online = true;
+      const start = Date.now();
+      await waitFor(() => !!server.row("sets", set.id), { message: "the set uploaded" });
+      expect(Date.now() - start).toBeLessThan(1.6 * RETRY_MS);
+    });
+
     it("whose upload was received but not answered is not taken for two devices", async () => {
       await d.scoreMatch(matchId);
       const set = await d.startSet(matchId);

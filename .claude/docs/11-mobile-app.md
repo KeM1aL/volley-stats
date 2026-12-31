@@ -80,7 +80,7 @@ All device access sits behind `lib/platform` (`NativeFeatures` in [lib/platform/
 | Profile tab, sign-out | `app/settings/page.tsx` (the Profile tab in the app), `components/auth/sign-out-button.tsx` (shared with the website header) |
 | Breadcrumb | `lib/native/breadcrumb.ts` (`breadcrumbFor`, `matchLabel`), `components/native/app-breadcrumb.tsx` |
 | Live page back button and sync status | `components/native/live-app-toolbar.tsx` |
-| "All saved" toast | `components/sync/all-saved-toast.tsx` (mounted in `SyncStatusProvider`), `lib/rxdb/sync/all-saved.ts` |
+| "All saved" toast | `components/sync/sync-toasts.tsx` (mounted in `SyncStatusProvider`), `lib/rxdb/sync/all-saved.ts` |
 | Status bar, splash, safe areas | `platform.watchStatusBar()`, `@capacitor/splash-screen` (config in `capacitor.config.ts`), `viewportFit: 'cover'` |
 | Analytics | Web only, through the `platform.Analytics` seam (a no-op component in the mobile build, so the script is not in the export) |
 
@@ -96,7 +96,7 @@ Only in the installed app (`platform.nativePlatform !== null`, read through `use
 - **Profile tab** (`app/settings/page.tsx`): above the settings, a header card with the profile name and email, the full sync status (`SyncBadge fullLabel`) and the "Sign Out" button. `components/auth/sign-out-button.tsx` is shared with the website header: with unsent changes it asks (they upload at the next sign-in), otherwise it asks only when leaving a live match.
 - **Breadcrumb** (`components/native/app-breadcrumb.tsx`, trail from `breadcrumbFor` in `lib/native/breadcrumb.ts`): sub-pages (team, players, new team, championship, match stats, match score, privacy) show "Section > name > page" at the top. Every crumb but the last is a link through the leave guard; long names are truncated. A page passes the names it already shows (`team`, `championship`, `match` as "Home - Away" via `matchLabel`, and `teamHref` / `matchHref` for the middle crumb of the players and score pages). Tab roots, the landing page, the sign-in pages and the live page show none. Signed out (public stats and privacy pages) the first crumb is labelled "Home" and leads home, since the sections behind it need a sign-in.
 - **Live match page**: no header and no tab bar, so `components/native/live-app-toolbar.tsx` is a small bar with a back button (through the existing leave confirmation, then back, or to Matches when the page was opened with nothing behind it; "can go back" is `navigation.canGoBack` when the web view has the Navigation API, else `history.length > 1`, see `lib/native/history.ts`; the Android back button uses Capacitor's own `canGoBack`) and the compact sync badge (`SyncBadge compact`).
-- **"All saved" toast**: fired by `AllSavedToast`, mounted in `SyncStatusProvider` (always present, so it works without the header badge): one toast when the upload queue empties after the sync status was "waiting" (decided by `trackAllSaved`). Web and app behave the same.
+- **"All saved" toast**: fired by `SyncToasts`, mounted in `SyncStatusProvider` (always present, so it works without the header badge): one toast when the upload queue empties after the sync status was "waiting" (decided by `trackAllSaved`), unless the toast saying which score was kept is still on screen. Web and app behave the same.
 
 ### Minimum-version check (update gate)
 

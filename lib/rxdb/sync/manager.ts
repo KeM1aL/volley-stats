@@ -782,9 +782,16 @@ export class SyncManager {
     const claim = (await this.tracked.entry(matchId))?.claim ?? null;
     if (claim === "lost") return "lost";
     if (claim === "held" || claim === null) return "ok";
-    // Not awaited: settling stops the replication this row is waiting in.
-    this.startSettling(matchId);
-    return "unavailable";
+    const replication = this.matches.get(matchId);
+    try {
+      await this.settle(matchId);
+    } catch (error) {
+      console.debug(`[sync] match ${matchId}: not settled yet`, error);
+      return "unavailable";
+    }
+    // Nothing to replace: the row goes on. Otherwise the replication it waits in was stopped, and the row is out of date.
+    const goesOn = this.matches.get(matchId) === replication && (await this.tracked.entry(matchId))?.claim === "held";
+    return goesOn ? "ok" : "unavailable";
   };
 
   /**

@@ -134,6 +134,11 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     return { kind: "conflict", master: found.doc };
   }
 
+  // The last version of each row this device uploaded, and in what order with the reads: a slow read can hold an older
+  // one, which RxDB would put back on the device once it has recorded the upload.
+  let step = 0;
+  const uploaded = new Map<string, { step: number; doc: WithDeleted<any> }>();
+
   const pull: ReplicationPullOptions<any, SupabaseCheckpoint> | undefined = options.pull
     ? {
         batchSize: options.pull.batchSize ?? 100,
@@ -150,6 +155,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
             .order(MODIFIED_FIELD, { ascending: true })
             .order(primaryPath, { ascending: true })
             .limit(batchSize);
+          const readStep = ++step;
           const { data, error } = await withDevice(query);
           if (error) throw error;
           // After the read, and also when it brought nothing: the first pull must not count as done while it is closed.
@@ -157,7 +163,10 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
           const rows = (data ?? []) as Record<string, any>[];
           const last = lastOfArray(rows);
           return {
-            documents: rows.map((row) => toLocalRow(collection, row)),
+            documents: rows.map((row) => {
+              const upload = uploaded.get(row[primaryPath]);
+              return upload && upload.step > readStep ? upload.doc : toLocalRow(collection, row);
+            }),
             checkpoint: last ? { id: last[primaryPath], modified: last[MODIFIED_FIELD] } : lastCheckpoint,
           };
         },
@@ -211,6 +220,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               ? await update(doc, row.assumedMasterState as WithDeleted<any>)
               : await insert(doc);
             if (outcome.kind === "ok") {
+              uploaded.set(id, { step: ++step, doc });
               settled.set(id, docState);
               continue;
             }

@@ -7,7 +7,7 @@ import type { FakeSupabaseServer } from "../fakes/fake-supabase";
 import { createTestDb } from "../helpers/test-db";
 import { createFakeServer } from "../helpers/server";
 import { aSet, seedServerMatch, seedTeams } from "../helpers/fixtures";
-import { holdsFor, waitFor } from "../helpers/wait";
+import { holdsFor, sleep, waitFor } from "../helpers/wait";
 
 function recordingReporter(neverUploaded = new Set<string>(), notCreatedHere = new Set<string>()) {
   const calls = {
@@ -53,7 +53,13 @@ describe("replicateSupabase", () => {
 
   function replicate(
     table: "matches" | "sets",
-    extra: { identifier?: string; gate?: PushGate; reporter?: PushReporter; pullBatchSize?: number } = {}
+    extra: {
+      identifier?: string;
+      gate?: PushGate;
+      reporter?: PushReporter;
+      pullBatchSize?: number;
+      pullGate?: () => Promise<void>;
+    } = {}
   ) {
     const state = replicateSupabase({
       replicationIdentifier: extra.identifier ?? `test_${table}`,
@@ -66,6 +72,7 @@ describe("replicateSupabase", () => {
       waitForLeadership: false,
       pull: {
         batchSize: extra.pullBatchSize,
+        gate: extra.pullGate,
         queryBuilder: (query) => (table === "matches" ? query.eq("id", matchId) : query.eq("match_id", matchId)),
       },
       push: { gate: extra.gate, reporter: extra.reporter },
@@ -107,6 +114,34 @@ describe("replicateSupabase", () => {
     await waitFor(() => server.row("sets", set.id)?.home_score === 3, { message: "device version on the server" });
     await state.awaitInSync();
     expect((await db.sets.findOne(set.id).exec())!.home_score).toBe(3);
+  });
+
+  it("does not put back a version read before this device's upload of a newer one", async () => {
+    await setup();
+    let pass = async () => {};
+    const state = replicate("sets", { pullGate: () => pass() });
+    await state.awaitInitialReplication();
+    const set = aSet(matchId);
+    await db.sets.insert(set as any);
+    await waitFor(() => !!server.row("sets", set.id), { message: "set uploaded" });
+    await state.awaitInSync();
+
+    // A pull reads 1-0 and is slow to end; 2-0 is recorded and uploaded meanwhile.
+    server.editAsWebsite("sets", set.id, { home_score: 1 });
+    let read = false;
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    pass = () => {
+      read = true;
+      return slow;
+    };
+    state.reSync();
+    await waitFor(() => read, { message: "the older version read" });
+    await db.sets.findOne(set.id).update({ $set: { home_score: 2 } });
+    await waitFor(() => server.row("sets", set.id)?.home_score === 2, { message: "2-0 uploaded" });
+    await sleep(100); // RxDB records what the server has
+    release();
+    await holdsFor(async () => (await db.sets.findOne(set.id).exec())!.home_score === 2, 300, "2-0 stays on the device");
   });
 
   it("drops server-only columns when pulling", async () => {
