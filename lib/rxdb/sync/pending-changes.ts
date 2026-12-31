@@ -1,4 +1,4 @@
-import { toTypedRxJsonSchema, type BulkWriteRow, type RxCollection, type RxDatabase, type RxDocumentData } from "rxdb";
+import { toTypedRxJsonSchema, type BulkWriteRow, type RxCollection, type RxDatabase, type RxDocumentData, type WithDeleted } from "rxdb";
 import { filter, firstValueFrom, map, of, timeout, type Observable } from "rxjs";
 import { storedRows } from "../stored-rows";
 import { WriteRefusedError, type ClassifiedError } from "./errors";
@@ -471,8 +471,11 @@ export class PendingChanges {
     const now = this.now();
     // A superseded entry stays superseded: a push that was in flight when the match was lost
     // must not turn it back into pending or rejected (its replication is stopped, nothing would clear it).
-    const apply = (data: PendingChange): PendingChange =>
-      data.status === "superseded" && patch.status !== "superseded" ? data : { ...data, ...patch, updated_at: now };
+    // An entry removed since it was read (its row was just uploaded) is made anew: patched, it would stay removed.
+    const apply = (data: WithDeleted<PendingChange>): WithDeleted<PendingChange> => {
+      if (data._deleted) return { ...newEntry(table, doc, now, patch), _deleted: false };
+      return data.status === "superseded" && patch.status !== "superseded" ? data : { ...data, ...patch, updated_at: now };
+    };
     const existing = await this.collection.findOne(id).exec();
     if (existing) {
       await existing.incrementalModify(apply);

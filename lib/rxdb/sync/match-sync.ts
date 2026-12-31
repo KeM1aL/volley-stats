@@ -33,6 +33,7 @@ export class MatchSync {
   private subscriptions: Subscription[] = [];
   /** Per table: the settle check scheduled for when a kept pending entry passes its grace. */
   private readonly settleTimers = new Map<MatchCollectionName, ReturnType<typeof setTimeout>>();
+  private cancelled = false;
 
   constructor(
     readonly matchId: string,
@@ -74,14 +75,11 @@ export class MatchSync {
             // Not switchMap: the promise below cannot be cancelled, so ignore idle signals while a check is running.
             exhaustMap(() => {
               const before = new Date().toISOString();
+              // Keep the error inside the inner stream so the outer subscription survives.
               return from(
-                state
-                  .awaitInSync()
-                  .then(() => this.deps.pending.clearSettled(this.deps.db, this.matchId, table, before))
-                  .then((graceEndsInMs) => this.scheduleSettleCheck(table, graceEndsInMs, settleAgain))
-                  .then(() => this.deps.onIdle(this.matchId))
-                  // Keep the error inside the inner stream so the outer subscription survives.
-                  .catch((error) => this.warn(table, "settle check failed", error))
+                this.checkSettled(table, state, before, settleAgain).catch((error) =>
+                  this.warn(table, "settle check failed", error)
+                )
               );
             })
           )
@@ -95,15 +93,39 @@ export class MatchSync {
     );
   }
 
+  /** Clears the entries of the rows a table's replication has uploaded, once it is in sync. */
+  private async checkSettled(
+    table: MatchCollectionName,
+    state: RxReplicationState<any, SupabaseCheckpoint>,
+    before: string,
+    settleAgain: Subject<void>
+  ): Promise<void> {
+    if (!(await this.isInSync(state))) return;
+    const graceEndsInMs = await this.deps.pending.clearSettled(this.deps.db, this.matchId, table, before);
+    this.scheduleSettleCheck(table, graceEndsInMs, settleAgain);
+    await this.deps.onIdle(this.matchId);
+  }
+
+  /**
+   * False when the replication stopped, or started to: RxDB then ends a push that failed as if it had passed, so being
+   * "in sync" says nothing any more about what the server has.
+   */
+  private async isInSync(state: RxReplicationState<any, SupabaseCheckpoint>): Promise<boolean> {
+    await state.awaitInSync();
+    return !this.cancelled && !state.internalReplicationState?.events.canceled.getValue();
+  }
+
   reSync(): void {
     for (const state of this.states.values()) state.reSync();
   }
 
-  async awaitInSync(): Promise<void> {
-    await Promise.all([...this.states.values()].map((state) => state.awaitInSync()));
+  /** Resolves false when the replications were stopped meanwhile. */
+  async awaitInSync(): Promise<boolean> {
+    return (await Promise.all([...this.states.values()].map((state) => this.isInSync(state)))).every(Boolean);
   }
 
   async cancel(): Promise<void> {
+    this.cancelled = true;
     this.subscriptions.forEach((subscription) => subscription.unsubscribe());
     this.subscriptions = [];
     this.settleTimers.forEach((timer) => clearTimeout(timer));
