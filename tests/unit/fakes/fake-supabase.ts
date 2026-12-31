@@ -97,8 +97,8 @@ function faultResponse(fault: Fault): FakeResponse {
 }
 
 export class FakeQuery implements PromiseLike<FakeResponse> {
-  op: "select" | "insert" | "update" = "select";
-  payload: Row | undefined;
+  op: "select" | "insert" | "update" | "upsert" = "select";
+  payload: Row | Row[] | undefined;
   filters: Filter[] = [];
   orders: Array<{ column: string; ascending: boolean }> = [];
   max: number | undefined;
@@ -117,9 +117,17 @@ export class FakeQuery implements PromiseLike<FakeResponse> {
     if (this.op !== "select") this.returnRows = true;
     return this;
   }
-  insert(row: Row): this {
+  /** Several rows are one request: written whole or not at all. */
+  insert(rows: Row | Row[], _options?: { defaultToNull?: boolean }): this {
     this.op = "insert";
-    this.payload = row;
+    this.payload = rows;
+    return this;
+  }
+  /** INSERT ... ON CONFLICT (id) DO UPDATE. */
+  upsert(rows: Row | Row[], options: { onConflict: string; defaultToNull?: boolean }): this {
+    if (options.onConflict !== "id") throw new Error(`fake supabase: unsupported conflict target ${options.onConflict}`);
+    this.op = "upsert";
+    this.payload = rows;
     return this;
   }
   update(patch: Row): this {
@@ -168,8 +176,13 @@ export class FakeQuery implements PromiseLike<FakeResponse> {
     this.signal = signal;
     return this;
   }
+  sentRows(): Row[] {
+    if (!this.payload) return [];
+    return Array.isArray(this.payload) ? this.payload : [this.payload as Row];
+  }
   ids(): string[] {
-    return this.payload?.id ? [String(this.payload.id)] : this.idFilters;
+    const ids = this.sentRows().flatMap((row) => (row.id ? [String(row.id)] : []));
+    return ids.length > 0 ? ids : this.idFilters;
   }
   then<A = FakeResponse, B = never>(
     onfulfilled?: ((value: FakeResponse) => A | PromiseLike<A>) | null,
@@ -214,6 +227,9 @@ export class FakeSupabaseServer {
   offline = false;
   /** Delay before each request is processed. */
   latencyMs = 0;
+  /** Called after each write that changed the server, with how many there were so far. */
+  onWrite: ((count: number, query: FakeQuery) => void) | null = null;
+  private writes = 0;
   private readonly hung = new Map<string, (query: FakeQuery) => boolean>();
   private readonly hungRequests: Array<() => void> = [];
   private readonly columns = new Map<string, Set<string>>();
@@ -223,6 +239,7 @@ export class FakeSupabaseServer {
   private readonly lostResponses = new Map<string, number>();
   private readonly writeDenials = new Map<string, (row: Row) => boolean>();
   private readonly updateHidden = new Map<string, HiddenRows>();
+  private readonly ignored = new Map<string, (row: Row) => boolean>();
   private lastMicros = 0;
 
   constructor(private readonly options: FakeServerOptions) {
@@ -315,6 +332,13 @@ export class FakeSupabaseServer {
   ): void {
     this.updateHidden.set(table, { predicate, unreadable: options.unreadable ?? false });
   }
+  /** Writes to these rows do nothing and say nothing: 200, with only the other rows in the answer. */
+  ignoreWrites(table: string, predicate: (row: Row) => boolean): void {
+    this.ignored.set(table, predicate);
+  }
+  heedWrites(table: string): void {
+    this.ignored.delete(table);
+  }
   showToUpdates(table: string): void {
     this.updateHidden.delete(table);
   }
@@ -382,6 +406,7 @@ export class FakeSupabaseServer {
       status: response.status,
       code: response.error?.code || null,
     });
+    if (query.op !== "select" && response.status >= 200 && response.status < 300) this.onWrite?.(++this.writes, query);
     return response;
   }
 
@@ -414,8 +439,7 @@ export class FakeSupabaseServer {
     if (query.op === "select") return this.select(query, table);
     const writeFault = this.writeFaults.shift();
     if (writeFault) return faultResponse(writeFault);
-    if (query.op === "insert") return this.insert(query, table);
-    return this.update(query, table);
+    return query.op === "update" ? this.update(query, table) : this.insert(query, table);
   }
 
   private select(query: FakeQuery, table: Map<string, Row>): FakeResponse {
@@ -430,26 +454,36 @@ export class FakeSupabaseServer {
     return ok(rows.map((row) => ({ ...row })));
   }
 
+  /** `insert` and `upsert`: every row is checked, as Postgres does, before any is written. */
   private insert(query: FakeQuery, table: Map<string, Row>): FakeResponse {
     const deviceId = query.headers["x-device-id"] ?? null;
-    const input = query.payload as Row;
-    const unknown = this.unknownColumn(query.table, input);
-    if (unknown) return fail(400, "PGRST204", `Could not find the '${unknown}' column of '${query.table}' in the schema cache`);
-    const scorerFault = this.checkScorer(query.table, input, undefined, deviceId);
-    if (scorerFault) return scorerFault;
-    if (this.writeDenials.get(query.table)?.(input)) {
-      return fail(403, "42501", `new row violates row-level security policy for table "${query.table}"`);
+    const now = this.now(); // now() is the same for the whole transaction
+    const written: Row[] = [];
+    for (const input of query.sentRows()) {
+      const unknown = this.unknownColumn(query.table, input);
+      if (unknown) return fail(400, "PGRST204", `Could not find the '${unknown}' column of '${query.table}' in the schema cache`);
+      // BEFORE INSERT triggers and the INSERT policies apply to a row that exists too.
+      const scorerFault = this.checkScorer(query.table, input, undefined, deviceId);
+      if (scorerFault) return scorerFault;
+      if (this.writeDenials.get(query.table)?.(input)) {
+        return fail(403, "42501", `new row violates row-level security policy for table "${query.table}"`);
+      }
+      const previous = table.get(input.id);
+      if (previous && query.op === "insert") {
+        return fail(409, "23505", "duplicate key value violates unique constraint", `Key (id)=(${input.id}) already exists.`);
+      }
+      if (previous && this.updateHidden.get(query.table)?.predicate(previous)) {
+        return fail(403, "42501", `new row violates row-level security policy (USING expression) for table "${query.table}"`);
+      }
+      const fkFault = this.checkForeignKeys(query.table, input);
+      if (fkFault) return fkFault;
+      const row: Row = previous ? { ...previous, ...input } : { _deleted: false, created_at: now, updated_at: now, ...input };
+      if (previous && !deviceId) row.updated_at = now;
+      if (!this.ignored.get(query.table)?.(input)) written.push({ ...row, _modified: now });
     }
-    if (table.has(input.id)) {
-      return fail(409, "23505", "duplicate key value violates unique constraint", `Key (id)=(${input.id}) already exists.`);
-    }
-    const fkFault = this.checkForeignKeys(query.table, input);
-    if (fkFault) return fkFault;
-    const now = this.now();
-    const row: Row = { _deleted: false, created_at: now, updated_at: now, ...input, _modified: now };
-    table.set(row.id, row);
-    if (this.consumeLostResponse(query.table)) return networkError();
-    return ok(query.returnRows ? [{ ...row }] : null, 201);
+    for (const row of written) table.set(row.id, row);
+    if (written.length > 0 && this.consumeLostResponse(query.table)) return networkError();
+    return ok(query.returnRows ? written.map((row) => ({ ...row })) : null, 201);
   }
 
   private update(query: FakeQuery, table: Map<string, Row>): FakeResponse {
@@ -459,7 +493,7 @@ export class FakeSupabaseServer {
     if (unknown) return fail(400, "PGRST204", `Could not find the '${unknown}' column of '${query.table}' in the schema cache`);
     const hidden = this.updateHidden.get(query.table);
     const matching = [...table.values()].filter((row) => query.filters.every((filter) => filter(row)));
-    const targets = matching.filter((row) => !hidden?.predicate(row));
+    const targets = matching.filter((row) => !hidden?.predicate(row) && !this.ignored.get(query.table)?.(row));
     if (hidden && targets.length < matching.length && targets.length === 0) {
       return { data: query.returnRows ? [] : null, error: null, status: 200 };
     }
@@ -477,8 +511,8 @@ export class FakeSupabaseServer {
       if (fkFault) return fkFault;
     }
     const updated: Row[] = [];
+    const now = this.now();
     for (const { next } of changes) {
-      const now = this.now();
       // update_updated_at_column(): only requests without x-device-id get the server time.
       if (!deviceId) next.updated_at = now;
       next._modified = now;
