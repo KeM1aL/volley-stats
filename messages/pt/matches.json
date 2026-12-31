@@ -288,19 +288,19 @@
       }
     },
     "close": {
-      "button": "Parar o jogo",
-      "title": "Parar o jogo?",
-      "currentSet": "Set {number} em curso: {home} – {away}",
-      "finishedSets": "Os sets terminados continuam ganhos.",
-      "unfinishedSet": "Ninguém ganha o set em curso; os seus pontos são mantidos.",
-      "statistics": "O jogo conta nas estatísticas dos jogadores, mas nem como vitória nem como derrota.",
-      "resumeLater": "Pode retomá-lo mais tarde.",
-      "failed": "Não foi possível parar o jogo. Tente novamente."
+      "button": "Parar a partida",
+      "title": "Parar a partida?",
+      "currentSet": "Jogo {number} em curso: {home} – {away}",
+      "finishedSets": "Os jogos terminados continuam ganhos.",
+      "unfinishedSet": "Ninguém ganha o jogo em curso; os seus pontos são mantidos.",
+      "statistics": "A partida conta nas estatísticas dos jogadores, mas nem como vitória nem como derrota.",
+      "resumeLater": "Pode retomá-la mais tarde.",
+      "failed": "Não foi possível parar a partida. Tente novamente."
     },
     "interrupted": {
-      "description": "O jogo parou antes de uma equipa o ganhar. Não conta nem como vitória nem como derrota.",
-      "resume": "Retomar o jogo",
-      "failed": "Não foi possível retomar o jogo. Tente novamente."
+      "description": "A partida parou antes de uma equipa a ganhar. Não conta nem como vitória nem como derrota.",
+      "resume": "Retomar a partida",
+      "failed": "Não foi possível retomar a partida. Tente novamente."
     }
   },
   "stats": {
