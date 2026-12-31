@@ -42,6 +42,8 @@ export const DISCARD_LEADERSHIP_TIMEOUT_MS = 5_000;
  * the pause after a failed request (DEFAULT_RETRY_MS), so an upload under way is never taken for a finished one.
  */
 export const STILL_RECORD_MS = 10_000;
+/** How long it waits for that at most: a device that keeps scoring gives way too. The records are compared again after. */
+export const STILL_RECORD_LIMIT_MS = 30_000;
 /** How long discarding refused changes may wait for the server's version of the rows. */
 export const DISCARD_TIMEOUT_MS = 15_000;
 
@@ -61,6 +63,8 @@ export interface SyncManagerOptions {
   discardLeadershipTimeoutMs?: number;
   /** How long another record must stay unchanged before it is replaced without asking (default STILL_RECORD_MS). */
   stillRecordMs?: number;
+  /** The most this device waits for that (default STILL_RECORD_LIMIT_MS). */
+  stillRecordLimitMs?: number;
 }
 
 /** A match was settled on this device: one of two records was chosen, or the only one was brought up to date. */
@@ -122,8 +126,8 @@ export class SyncManager {
   readonly settled$ = new Subject<Settlement>();
   private readonly settling = new Map<string, Promise<ClaimResult>>();
   private readonly askingHolder = new Map<string, Promise<ScorerInfo>>();
-  /** The other device's record when this device last looked at it, to tell one that stopped changing. */
-  private readonly seenRecords = new Map<string, { state: string; since: number }>();
+  /** The other device's less complete record, until this device's replaces it: how it was last seen, and since when. */
+  private readonly seenRecords = new Map<string, { state: string; since: number; firstSeen: number }>();
   /** Lost matches being aligned with the server for pruning (outside the lifecycle queue). */
   private readonly pruning = new Map<string, { cancel: () => void }>();
   private readonly deviceId: Promise<string>;
@@ -394,16 +398,19 @@ export class SyncManager {
   /**
    * Whether this device's record replaces the one of the device now scoring. If not, the match here becomes the
    * server's and scoring is lost. A more complete record only counts against one that stopped changing: the other device
-   * may be uploading a longer one row by row. Throws until then.
+   * may be uploading a longer one row by row. Throws until then, or until it waited long enough.
    */
   private async replacesRecordOf(holder: ScorerInfo, matchId: string): Promise<boolean> {
     const kept = await this.applySettlement(matchId, await this.readServerRecord(matchId), { lostTo: holder });
     if (kept !== "here") return false;
     // The server's last write to any row of the match: the same twice means nothing was uploaded in between.
     const state = `${holder.deviceId} ${holder.lastActivityAt}`;
-    const seen = this.seenRecords.get(matchId);
-    if (seen?.state !== state) this.seenRecords.set(matchId, { state, since: Date.now() });
-    else if (Date.now() - seen.since >= (this.options.stillRecordMs ?? STILL_RECORD_MS)) return true;
+    const now = Date.now();
+    const before = this.seenRecords.get(matchId);
+    const seen = before?.state === state ? before : { state, since: now, firstSeen: before?.firstSeen ?? now };
+    this.seenRecords.set(matchId, seen);
+    if (now - seen.since >= (this.options.stillRecordMs ?? STILL_RECORD_MS)) return true;
+    if (now - seen.firstSeen >= (this.options.stillRecordLimitMs ?? STILL_RECORD_LIMIT_MS)) return true;
     throw new Error("the other device may still be uploading its record");
   }
 
@@ -472,6 +479,7 @@ export class SyncManager {
   private sendLooseEvents(matchId: string): Promise<void> {
     return sendLooseEvents(this.options.db, this.options.client, this.pendingChanges, matchId);
   }
+          this.seenRecords.delete(matchId);
 
   /**
    * Whether the record of a match lost by this device was replaced by the other one's, before the loss was known (the

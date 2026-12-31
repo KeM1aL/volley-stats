@@ -217,6 +217,22 @@ describe("settling a match", () => {
       expect(requests("rpc:claim_match_scorer")).toBe(0);
       expect(live("score_points")).toHaveLength(6);
     });
+
+    it("doesn't wait forever for the other device to stop scoring", async () => {
+      await scoreOffline(50);
+      const theirs = otherDeviceScores(1);
+      d.goOnline();
+      let points = 1;
+      while (holder() === "device-b" && points < 49) {
+        await new Promise((resolve) => setTimeout(resolve, 60)); // less than stillRecordMs (100 ms in the tests)
+        if (holder() === "device-b") server.seed("score_points", aScorePoint(matchId, theirs.id, ++points));
+      }
+      expect(holder(), `after ${points} points of the other device`).toBe("device-a");
+      expect(points, "it waits for a while first").toBeGreaterThan(5);
+      await until("held");
+      await d.settle(matchId);
+      expect(live("score_points")).toHaveLength(50);
+    });
   });
 
   describe("a device that has scoring taken from it while online", () => {

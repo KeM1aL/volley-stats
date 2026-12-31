@@ -52,6 +52,7 @@ export class TestDevice {
       waitForLeadership: false,
       retryTime: 50,
       stillRecordMs: 100,
+      stillRecordLimitMs: 1000,
       ...this.syncOptions,
     });
   }
