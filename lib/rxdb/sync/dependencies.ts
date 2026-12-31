@@ -33,9 +33,8 @@ export function parentRefs(table: MatchCollectionName, doc: Record<string, unkno
 }
 
 /**
- * The device's right to push this match: "ok" (claimed, or never claimed),
- * "lost" (another device took over), "unavailable" (an offline claim that
- * can't be confirmed yet).
+ * Whether the replication may push this match's rows: "ok" (scoring is held, or was never asked for), "lost" (another
+ * device scores it), "unavailable" (not settled yet, or the rows it holds are out of date after settling it).
  */
 export type ClaimCheck = (matchId: string) => Promise<"ok" | "lost" | "unavailable">;
 

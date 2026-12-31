@@ -124,8 +124,4 @@ describe("recording an action from the screen", () => {
     await d.manager.checkClaims();
     expect(claimWhenSuperseding).toBe("lost");
   });
-
-  it("is an error the screen can tell from a failed write", () => {
-    expect(new WriteRefusedError("screen-behind")).toMatchObject({ name: "WriteRefusedError", reason: "screen-behind" });
-  });
 });

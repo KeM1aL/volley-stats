@@ -38,10 +38,10 @@ interface TablePlan {
 }
 
 /**
- * Taking scoring back (controller ruling for N1): this device's superseded changes to the match
- * (rows it recorded but never uploaded before another device took over) are discarded, so that the
- * device shows the match as the server has it. Table by table: read the server, then write
- * (see applyTablePlan). Throws if the server can't be read; tables done before stay done.
+ * Before a lost match is forgotten (SyncManager.pruneLostMatch): this device's superseded changes to it (rows it
+ * recorded but never uploaded before another device took over) are discarded, so that the device has the match as the
+ * server does. Table by table: read the server, then write (see applyTablePlan). Throws if the server can't be read;
+ * tables done before stay done.
  */
 export async function discardSupersededChanges({
   db,
