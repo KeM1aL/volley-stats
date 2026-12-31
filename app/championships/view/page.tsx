@@ -129,6 +129,7 @@ function ChampionshipDetailPage({ id: championshipId }: { id: string }) {
         const joins = [
           "home_team:teams!matches_home_team_id_fkey",
           "away_team:teams!matches_away_team_id_fkey",
+          "match_formats",
         ];
         const sort: Sort<Match>[] = [{ field: "date", direction: "asc" }];
         const matchesData = await matchApi.getMatchs(filters, sort, joins);

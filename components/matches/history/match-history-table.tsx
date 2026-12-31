@@ -31,6 +31,7 @@ import MatchStatsDialog from "../match-stats-dialog";
 import MatchScoreDialog from "../match-score-dialog";
 import { useAuth } from "@/contexts/auth-context";
 import { canManageMatch, canRemoveMatch } from "@/lib/matches/can-manage-match";
+import { isInterruptedMatch, shownMatchStatus } from "@/lib/matches/interrupted";
 import { removalError } from "@/lib/matches/removal";
 import { MatchRemovalAction } from "./match-removal-action";
 import { useMatchApi } from "@/hooks/use-match-api";
@@ -148,7 +149,13 @@ export function MatchHistoryTable({
               case MatchStatus.UPCOMING:
                 return <MatchStartDialog match={match} />;
               case MatchStatus.COMPLETED:
-                return <MatchStatsDialog match={match} />;
+                return (
+                  <>
+                    <MatchStatsDialog match={match} />
+                    {/* The way back to the live page, where the match can be resumed. */}
+                    {isInterruptedMatch(match) && <MatchEditDialog match={match} />}
+                  </>
+                );
               case MatchStatus.LIVE:
                 return <MatchEditDialog match={match} />;
               default:
@@ -159,6 +166,9 @@ export function MatchHistoryTable({
       </>
     );
   };
+
+  /** The sets won. A match interrupted before its first set ended may have no score yet. */
+  const shownScore = (match: Match, score: number | null) => score ?? (isInterruptedMatch(match) ? 0 : null);
 
   const archivedBadge = (match: Match) =>
     match.archived_at ? (
@@ -237,7 +247,7 @@ export function MatchHistoryTable({
               <span className="flex items-center gap-1.5">
                 <SyncFlag summary={syncByMatch.get(match.id)} />
                 <span className="text-sm capitalize px-2 py-0.5 bg-muted rounded">
-                  {te(`matchStatus.${match.status}`)}
+                  {te(`matchStatus.${shownMatchStatus(match)}`)}
                 </span>
                 {archivedBadge(match)}
               </span>
@@ -247,13 +257,13 @@ export function MatchHistoryTable({
                 <span className="font-medium truncate flex-1">
                   {match.home_team?.name || "Unknown"}
                 </span>
-                <span className="font-bold text-lg ml-2">{match.home_score}</span>
+                <span className="font-bold text-lg ml-2">{shownScore(match, match.home_score)}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="font-medium truncate flex-1">
                   {match.away_team?.name || "Unknown"}
                 </span>
-                <span className="font-bold text-lg ml-2">{match.away_score}</span>
+                <span className="font-bold text-lg ml-2">{shownScore(match, match.away_score)}</span>
               </div>
             </div>
             {hasActions(match) && (
@@ -305,11 +315,11 @@ export function MatchHistoryTable({
                   {match.away_team?.name || t("table.unknown")}
                 </TableCell>
                 <TableCell className="whitespace-nowrap">
-                  {match.home_score} - {match.away_score}
+                  {shownScore(match, match.home_score)} - {shownScore(match, match.away_score)}
                 </TableCell>
                 <TableCell>
                   <span className="flex items-center gap-1.5">
-                    <span className="capitalize">{te(`matchStatus.${match.status}`)}</span>
+                    <span className="capitalize">{te(`matchStatus.${shownMatchStatus(match)}`)}</span>
                     <SyncFlag summary={syncByMatch.get(match.id)} />
                     {archivedBadge(match)}
                   </span>
