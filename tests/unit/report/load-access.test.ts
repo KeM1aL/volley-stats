@@ -71,6 +71,16 @@ describe("loadMatchReportData", () => {
     await expect(loadMatchReportData(server.client(), MATCH)).rejects.toThrow("tooManyRows");
   });
 
+  it("isn't stopped by a removed record, however long it was", async () => {
+    for (let i = 0; i < 1100; i++) {
+      server.seedAt("player_stats", { id: `removed-${i}`, match_id: MATCH, set_id: "set-1", player_id: "player-1", team_id: HOME, position: null, stat_type: "serve", result: "good", _deleted: true }, OLD);
+    }
+    server.seedAt("player_stats", { id: "removed-last", match_id: MATCH, set_id: "set-1", player_id: "player-1", team_id: HOME, position: null, stat_type: "serve", result: "good", _deleted: true }, NEW);
+    const { data, lastModified } = await loadMatchReportData(server.client(), MATCH);
+    expect(data.stats.map((stat) => stat.id)).toEqual(["stat-1"]);
+    expect(lastModified).toBe(NEW);
+  });
+
   it("throws ReportNotFoundError for an unknown match", async () => {
     await expect(loadMatchReportData(server.client(), "nope")).rejects.toBeInstanceOf(ReportNotFoundError);
   });
