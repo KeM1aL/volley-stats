@@ -31,6 +31,9 @@ export const homeAway = (model: MatchReportModel, score: Tally) =>
 
 export const teamName = (model: MatchReportModel, side: Side) => (side === "us" ? model.us.name : model.them.name);
 
+/** What the report says of a match, or of its last set, that nobody won. */
+export const unfinishedLabel = (model: MatchReportModel, t: ReportT) => t(model.interrupted ? "interrupted" : "inProgress");
+
 export const homeTeam = (model: MatchReportModel) => (model.usIsHome ? model.us : model.them);
 export const awayTeam = (model: MatchReportModel) => (model.usIsHome ? model.them : model.us);
 

@@ -1,3 +1,4 @@
+import { isInterruptedMatch } from "@/lib/matches/interrupted";
 import type { Set } from "@/lib/types";
 import { eventImpacts, eventSide, eventText, type EventImpact } from "./metrics/event-impact";
 import { mvp, type MvpResult } from "./metrics/mvp";
@@ -59,6 +60,8 @@ export interface MatchReportModel {
   location: string | null;
   championship: string | null;
   completed: boolean;
+  /** Closed before a team won it. */
+  interrupted: boolean;
   us: { id: string; name: string };
   them: { id: string; name: string };
   usIsHome: boolean;
@@ -140,6 +143,7 @@ export function buildMatchReport(data: MatchReportData, managedTeamId: string): 
     location: data.match.location,
     championship: data.championshipName,
     completed: data.match.status === "completed",
+    interrupted: isInterruptedMatch({ ...data.match, match_formats: data.format }),
     us: { id: usTeam.id, name: usTeam.name },
     them: { id: themTeam.id, name: themTeam.name },
     usIsHome,

@@ -2,7 +2,7 @@ import { Page, Text, View } from "@react-pdf/renderer";
 import type { MatchReportModel } from "@/lib/report/build";
 import { DiffChart } from "./charts/diff-chart";
 import { OriginBars } from "./charts/origin-bars";
-import { awayTeam, DASH, decimal, formatDate, homeAway, homeTeam, pct, playerLabel, pressureItems, signed, type ReportT } from "./format";
+import { awayTeam, DASH, decimal, formatDate, homeAway, homeTeam, pct, playerLabel, pressureItems, signed, unfinishedLabel, type ReportT } from "./format";
 import { Footer, Stat } from "./parts";
 import { COLORS, PAGE_WIDTH, styles } from "./theme";
 
@@ -30,7 +30,9 @@ export function SummaryPage({ model, t, locale }: { model: MatchReportModel; t: 
         <Text style={styles.bigNumber}>{setsWon}</Text>
       </View>
       <Text style={styles.muted}>{[formatDate(model.date, locale), model.location, model.championship].filter(Boolean).join(" · ")}</Text>
-      {!model.completed ? <Text style={{ color: COLORS.them, fontWeight: 700, marginTop: 2 }}>{t("inProgress")}</Text> : null}
+      {!model.completed || model.interrupted ? (
+        <Text style={{ color: COLORS.them, fontWeight: 700, marginTop: 2 }}>{unfinishedLabel(model, t)}</Text>
+      ) : null}
       <Text style={{ marginTop: 6 }}>{model.sets.map((set) => homeAway(model, set.score)).join("    ")}</Text>
 
       {model.team.rallies === 0 ? (
