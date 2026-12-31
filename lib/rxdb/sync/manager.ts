@@ -9,7 +9,7 @@ import type { ClaimFollowUp } from "./claim-flow";
 import type { ClaimCheck } from "./dependencies";
 import { sendLooseEvents } from "./loose-events";
 import type { MatchRecord } from "./match-record";
-import { MatchSync } from "./match-sync";
+import { MatchSync, type MatchSyncDeps } from "./match-sync";
 import type { PendingChanges, PendingStatus } from "./pending-changes";
 import type { SyncPlatform } from "./platform/types";
 import { ReferenceSync } from "./reference-sync";
@@ -474,10 +474,11 @@ export class SyncManager {
   }
 
   /**
-   * Whether the record of a match lost by this device was replaced by the other one's: a point still shown here was
-   * deleted on the server as it was. A point undone by the scoring device gets a new time.
+   * Whether the record of a match lost by this device was replaced by the other one's, before the loss was known (the
+   * pull noted it) or since.
    */
   async wasReplaced(matchId: string): Promise<boolean> {
+    if ((await this.tracked.entry(matchId))?.replaced) return true;
     const { data, error } = await this.options.client
       .from("score_points")
       .select("id, updated_at")
@@ -485,7 +486,13 @@ export class SyncManager {
       .eq("_deleted", true)
       .setHeader("x-device-id", await this.deviceId);
     if (error) throw error;
-    const deletedAt = new Map((data ?? []).map((row) => [row.id as string, isoToMicros(row.updated_at)]));
+    return this.showsPointsDeletedAsTheyWere(data ?? []);
+  }
+
+  /** What replacing a record does to its points; one undone by the scoring device gets a new time instead. */
+  private async showsPointsDeletedAsTheyWere(deleted: Record<string, any>[]): Promise<boolean> {
+    if (deleted.length === 0) return false;
+    const deletedAt = new Map(deleted.map((row) => [row.id as string, isoToMicros(row.updated_at)]));
     const here = await this.options.db.score_points.storageInstance.findDocumentsById([...deletedAt.keys()], false);
     return here.some((point) => deletedAt.get(point.id) === isoToMicros(point.updated_at));
   }
@@ -798,10 +805,15 @@ export class SyncManager {
    * Keeps the server's rows out of a match that has unsent rows until it is known that no other device recorded it: RxDB
    * would keep the local version of each row and add the other device's rows beside them, a mix of both records.
    */
-  private readonly pullGate = async (matchId: string): Promise<void> => {
+  private readonly pullGate: MatchSyncDeps["pullGate"] = async (matchId, table, rows) => {
     const claim = (await this.tracked.entry(matchId))?.claim ?? null;
     if (claim === null || claim === "held") {
-      if ((await this.pendingChanges.count({ matchId })) === 0) return;
+      if ((await this.pendingChanges.count({ matchId })) === 0) {
+        // Once stored, these rows hide that another device's record replaced this one's.
+        const deletedPoints = table === "score_points" && claim === "held" ? rows.filter((row) => row._deleted) : [];
+        if (await this.showsPointsDeletedAsTheyWere(deletedPoints)) await this.tracked.recordReplaced(matchId);
+        return;
+      }
       const holder = await this.askHolder(matchId);
       if (!holder.deviceId || holder.deviceId === (await this.deviceId)) return;
       // Rows left by an older version of the app (no claim) may be on the server already: their push tells.

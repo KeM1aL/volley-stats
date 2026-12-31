@@ -69,7 +69,7 @@ export interface SupabaseReplicationOptions {
     batchSize?: number;
     queryBuilder?: (query: any) => any;
     /** Called with rows read and not stored yet: a throw keeps them out, and they are read again after `retryTime`. */
-    gate?: () => Promise<void>;
+    gate?: (rows: Record<string, any>[]) => Promise<void>;
   };
   push?: {
     batchSize?: number;

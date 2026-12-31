@@ -126,7 +126,7 @@ One device scores a match (`matches.scorer_*`). The live page asks for scoring w
 - **Takeover seen by the other device**: a refused push (`scorer_mismatch`), the pull gate or the check on resume marks the match `lost`: its unsent rows become `superseded` and the page is read-only with a banner. A device online when it was taken over never takes scoring back by itself.
 - **A record made without network, or kept over another one**, is remembered (`unsentRecord`) until it is all uploaded: the server only has a part of it, so losing scoring meanwhile settles the match again instead of waiting for the person. `isMoreComplete` doesn't count this device's own cut upload for the other side.
 
-`SyncManager.settled$` tells the screens: `SyncToasts` says which score was kept, the live page shows the match again. The banner asks `wasReplaced` (a point shown here was deleted on the server as it was) to say that this device's record was replaced.
+`SyncManager.settled$` tells the screens: `SyncToasts` says which score was kept, the live page shows the match again. The banner asks `wasReplaced` (a point shown here was deleted on the server as it was) to say that this device's record was replaced. A device that hasn't learned yet that it lost scoring may pull those deletions first: the pull gate then notes it on the tracked match (`replaced`) before they are stored.
 
 Limits: the upload is row by row, so a takeover in the middle of one leaves a partial record for the device that takes over; a match can't be replaced in one step without a database function.
 

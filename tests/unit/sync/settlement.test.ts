@@ -667,6 +667,50 @@ describe("settling a match", () => {
       server.seed("score_points", { ...second, _deleted: true });
       expect(await d.manager.wasReplaced(matchId)).toBe(true);
     });
+
+    describe("when the other record is on the server before this device knows it lost scoring", () => {
+      const reopen = async () => {
+        await d.openMatch(matchId);
+        await d.manager.awaitMatchInSync(matchId);
+        await d.manager.claimMatch(matchId);
+      };
+
+      /** This device records two points; the other one then deletes them as they were, or undoes them. */
+      async function pointsDeletedByOtherDevice(change: Row = {}): Promise<void> {
+        await d.scoreMatch(matchId);
+        const set = await d.startSet(matchId);
+        await score(set.id, 2);
+        await d.settle(matchId);
+        for (const point of live("score_points")) server.seed("score_points", { ...point, _deleted: true, ...change });
+        otherDeviceScores(5);
+      }
+
+      it.each([
+        { how: "comes back to the foreground", learn: async () => d.platform.foreground() },
+        { how: "opens the match again", learn: reopen },
+      ])("is true when it $how, and until it scores the match again", async ({ learn }) => {
+        await pointsDeletedByOtherDevice();
+        await learn();
+        await until("lost");
+        expect(await d.manager.wasReplaced(matchId)).toBe(true);
+        await d.openMatch(matchId);
+        expect(await d.manager.wasReplaced(matchId), "opened again").toBe(true);
+
+        expect(await d.manager.takeScoring(matchId)).toBe("reload");
+        server.setScorer(matchId, { deviceId: "device-b", name: "Sam" });
+        d.platform.foreground();
+        await until("lost");
+        expect(await d.manager.wasReplaced(matchId), "taken over again, nothing replaced").toBe(false);
+      });
+
+      it("is false when the other device only undid points", async () => {
+        await pointsDeletedByOtherDevice({ updated_at: new Date(Date.now() + 1000).toISOString() });
+        await reopen();
+        await until("lost");
+        expect(await d.db.score_points.find({ selector: { match_id: matchId } }).exec(), "the points it shows").toHaveLength(5);
+        expect(await d.manager.wasReplaced(matchId)).toBe(false);
+      });
+    });
   });
 
   it("reads a match of more rows than the server gives at once", async () => {

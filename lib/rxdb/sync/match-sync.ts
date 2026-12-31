@@ -13,8 +13,8 @@ export interface MatchSyncDeps {
   pending: PendingChanges;
   deviceId: string;
   claim: ClaimCheck;
-  /** Throws while rows of the server must not enter the match on this device. */
-  pullGate(matchId: string): Promise<void>;
+  /** Called with rows of the server before they enter the match on this device; throws while they must not. */
+  pullGate(matchId: string, table: MatchCollectionName, rows: Record<string, any>[]): Promise<void>;
   onSuperseded(matchId: string): Promise<void>;
   onUnreachable(matchId: string): Promise<void>;
   /** A table is in sync: something of the match may just have become fully uploaded. */
@@ -53,7 +53,7 @@ export class MatchSync {
         waitForLeadership: this.deps.waitForLeadership,
         pull: {
           queryBuilder: (query) => query.eq(field, this.matchId),
-          gate: () => this.deps.pullGate(this.matchId),
+          gate: (rows) => this.deps.pullGate(this.matchId, table, rows),
         },
         push: {
           // Each match's replication only pushes that match's rows.

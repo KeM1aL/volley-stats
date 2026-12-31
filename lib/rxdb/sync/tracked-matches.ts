@@ -24,6 +24,8 @@ export interface TrackedMatch {
    * is lost meanwhile, the match is settled again instead of waiting for the person: the server only has a part of it.
    */
   unsentRecord?: true;
+  /** Another device's record replaced this one's; until this device holds scoring again. */
+  replaced?: true;
 }
 
 /**
@@ -63,17 +65,8 @@ export class TrackedMatches {
   track(matchId: string, userId: string, now: string = new Date().toISOString()): Promise<void> {
     return this.modify((matches) => {
       const previous = matches[matchId];
-      const sameUser = previous?.userId === userId;
-      return {
-        ...matches,
-        [matchId]: {
-          userId,
-          claim: sameUser ? previous.claim : null,
-          lostTo: sameUser ? previous.lostTo : null,
-          lastOpenedAt: now,
-          ...(sameUser && previous.unsentRecord ? { unsentRecord: true } : {}),
-        },
-      };
+      const entry = previous?.userId === userId ? previous : { userId, claim: null, lostTo: null };
+      return { ...matches, [matchId]: { ...entry, lastOpenedAt: now } };
     });
   }
 
@@ -83,10 +76,11 @@ export class TrackedMatches {
     lostTo: ScorerInfo | null = null,
     { unsentRecord = false }: { unsentRecord?: boolean } = {}
   ): Promise<void> {
-    return this.change(matchId, ({ unsentRecord: _previous, ...entry }) => ({
+    return this.change(matchId, ({ unsentRecord: _previous, replaced, ...entry }) => ({
       ...entry,
       claim,
       lostTo,
+      ...(claim === "lost" && replaced ? { replaced } : {}),
       ...(unsentRecord ? { unsentRecord: true } : {}),
     }));
   }
@@ -101,6 +95,11 @@ export class TrackedMatches {
       const { unsentRecord: _implied, ...rest } = entry;
       return { ...rest, claim: "pending-force", lostTo: null };
     });
+  }
+
+  /** The rows of another device's record are about to take the place of this one's. */
+  recordReplaced(matchId: string): Promise<void> {
+    return this.change(matchId, (entry) => ({ ...entry, replaced: true }));
   }
 
   /** Everything this device recorded of the match is on the server. */

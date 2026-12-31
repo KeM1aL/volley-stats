@@ -158,9 +158,9 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
           const readStep = ++step;
           const { data, error } = await withDevice(query);
           if (error) throw error;
-          // After the read, and also when it brought nothing: the first pull must not count as done while it is closed.
-          await options.pull?.gate?.();
           const rows = (data ?? []) as Record<string, any>[];
+          // After the read, and also when it brought nothing: the first pull must not count as done while it is closed.
+          await options.pull?.gate?.(rows);
           const last = lastOfArray(rows);
           return {
             documents: rows.map((row) => {
