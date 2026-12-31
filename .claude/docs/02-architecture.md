@@ -203,6 +203,8 @@ volley-stats/
 │   │   │   ├── tracked-matches.ts   # Tracked matches (local document)
 │   │   │   ├── sync-state.ts        # Per-match sync state (local document)
 │   │   │   ├── scorer-claim.ts      # claim_match_scorer / get_match_scorer RPCs
+│   │   │   ├── settlement.ts        # Settles a match two devices recorded: keeps one record whole
+│   │   │   ├── match-record.ts      # Which of two records of a match is the more complete
 │   │   │   ├── status.ts            # Sync badge state
 │   │   │   ├── upgrade.ts           # One-time upgrade of devices from the old sync
 │   │   │   ├── timestamps.ts        # Microsecond timestamp helpers

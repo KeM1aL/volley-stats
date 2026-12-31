@@ -245,7 +245,7 @@ export class SyncManager {
 
   /**
    * Discards this device's rejected changes (the server refused them, so they never upload), all
-   * matches or one: each row becomes the server's version, or a local tombstone that is never pushed,
+   * matches or one: each row becomes the server's version, or a local tombstone that is never pushed
    * (discard-changes.ts). Pending changes are untouched, and so is a refused row edited
    * while this runs (its entry is pending again).
    *
