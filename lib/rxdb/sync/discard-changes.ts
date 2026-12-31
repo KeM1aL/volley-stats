@@ -3,7 +3,7 @@ import { now, type BulkWriteRow, type RxCollection, type RxDocumentData, type Wi
 import type { LocalDatabase } from "../collections";
 import { toLocalRow } from "./helper";
 import { matchReplicationIdentifier } from "./match-sync";
-import type { PendingChange, PendingChanges, PendingStatus } from "./pending-changes";
+import type { PendingChange, PendingChanges } from "./pending-changes";
 import { toDocState, writeAssumedStates } from "./replication-meta";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
 
@@ -16,16 +16,11 @@ export interface DiscardChangesOptions {
   pending: PendingChanges;
   deviceId: string;
   matchId: string;
-  /** Checked before each table and before writing what was read: true stops the discard there (tables done stay done). */
-  shouldStop?: () => boolean;
 }
 
-type DiscardStatus = Exclude<PendingStatus, "pending">;
-
-/** What discarding a match's changes of one status will write: the server's version of each row, read beforehand. */
+/** What discarding a match's refused changes will write: the server's version of each row, read beforehand. */
 export interface DiscardPlan {
   matchId: string;
-  status: DiscardStatus;
   tables: TablePlan[];
 }
 
@@ -38,38 +33,12 @@ interface TablePlan {
 }
 
 /**
- * Before a lost match is forgotten (SyncManager.pruneLostMatch): this device's superseded changes to it (rows it
- * recorded but never uploaded before another device took over) are discarded, so that the device has the match as the
- * server does. Table by table: read the server, then write (see applyTablePlan). Throws if the server can't be read;
- * tables done before stay done.
- */
-export async function discardSupersededChanges({
-  db,
-  client,
-  pending,
-  deviceId,
-  matchId,
-  shouldStop,
-}: DiscardChangesOptions): Promise<number> {
-  const entries = await pending.list({ matchId, statuses: ["superseded"] });
-  let discarded = 0;
-  for (const table of MATCH_COLLECTIONS) {
-    if (shouldStop?.()) return discarded;
-    const tablePlan = await planTable(db, client, deviceId, table, entries);
-    if (!tablePlan) continue;
-    if (shouldStop?.()) return discarded;
-    discarded += await applyTablePlan(db, pending, matchId, "superseded", tablePlan);
-  }
-  return discarded;
-}
-
-/**
  * The server refused these changes (rejected: RLS, invalid data, ...), so they will never upload.
  * First half of discarding them: reads the server's version of each refused row of the match.
  * Changes nothing locally; throws if the server can't be read or `signal` aborts.
  */
 export async function planRejectedDiscard(
-  { db, client, pending, deviceId, matchId }: Omit<DiscardChangesOptions, "shouldStop">,
+  { db, client, pending, deviceId, matchId }: DiscardChangesOptions,
   signal?: AbortSignal
 ): Promise<DiscardPlan> {
   const entries = await pending.list({ matchId, statuses: ["rejected"] });
@@ -78,7 +47,7 @@ export async function planRejectedDiscard(
     const tablePlan = await planTable(db, client, deviceId, table, entries, signal);
     if (tablePlan) tables.push(tablePlan);
   }
-  return { matchId, status: "rejected", tables };
+  return { matchId, tables };
 }
 
 /**
@@ -87,7 +56,7 @@ export async function planRejectedDiscard(
  */
 export async function applyDiscardPlan(db: LocalDatabase, pending: PendingChanges, plan: DiscardPlan): Promise<number> {
   let discarded = 0;
-  for (const tablePlan of plan.tables) discarded += await applyTablePlan(db, pending, plan.matchId, plan.status, tablePlan);
+  for (const tablePlan of plan.tables) discarded += await applyTablePlan(db, pending, plan.matchId, tablePlan);
   return discarded;
 }
 
@@ -108,17 +77,17 @@ async function planTable(
 }
 
 /**
- * Each row whose entry still has the status is replaced by the server's version, or removed locally
+ * Each row whose entry is still rejected is replaced by the server's version, or removed locally
  * when the server doesn't have it; then those entries are deleted.
  *
  * Nothing of this may reach the server. The rows are written through the storage instance (no
  * hooks, so no pending entry), and the match's replication meta is set to the same state: RxDB's
  * upstream skips a row whose fork state equals its assumed master state, so the restarted
  * replication neither re-inserts a discarded row nor pushes its removal. The replications of the
- * match must be stopped while this runs (a lost claim, or SyncManager.discardRejected stops them).
+ * match must be stopped while this runs (SyncManager.discardRejected stops them).
  *
  * An edit made to a refused row while this runs must survive. The local rows are read first, then
- * the entries' status straight from storage, and only rows whose entry still has the status are
+ * the entries' status straight from storage, and only rows whose entry is still rejected are
  * written, against the rows read first. The pending hook marks an entry before its row is written,
  * so an edit is either visible as a pending entry here (its row is left alone), or its row write
  * comes after the local read and the aligned write conflicts (409: left as it is). An entry changed
@@ -129,7 +98,6 @@ async function applyTablePlan(
   db: LocalDatabase,
   pending: PendingChanges,
   matchId: string,
-  status: DiscardStatus,
   { table, entryIds, docIds, serverDocs }: TablePlan
 ): Promise<number> {
   const collection = db[table] as unknown as RxCollection<any>;
@@ -138,7 +106,7 @@ async function applyTablePlan(
   const local = new Map(
     (await collection.storageInstance.findDocumentsById(docIds, true)).map((doc) => [doc[primaryPath] as string, doc])
   );
-  const current = await pending.withStatus(entryIds, status);
+  const current = await pending.withStatus(entryIds, "rejected");
   if (current.length === 0) return 0;
   const aligned = await alignRows(
     db,

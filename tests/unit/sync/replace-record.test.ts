@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { MatchState } from "@/lib/commands/command";
 import { PlayerStatCommand, SetSetupCommand, SubstitutionCommand } from "@/lib/commands/match-commands";
 import type { MatchRecord } from "@/lib/rxdb/sync/match-record";
-import { hasMoreThan, recordToSend, replaceMatchRecord, ReplaceError } from "@/lib/rxdb/sync/replace-record";
+import { checkCanReplace, hasMoreThan, recordToSend, replaceMatchRecord, ReplaceError } from "@/lib/rxdb/sync/replace-record";
 import { getMatchScorer } from "@/lib/rxdb/sync/scorer-claim";
 import { readLocalRecord, readServerRecord, seenOf } from "@/lib/rxdb/sync/settlement";
 import type { Fault, FakeSupabaseServer, Row } from "../fakes/fake-supabase";
@@ -53,7 +53,7 @@ function twoRecords() {
   mine.matches = [{ ...mine.matches[0], home_score: 1 }];
   const read = async () => {
     const rows = serverRows(server, matchId);
-    return { holder: await getMatchScorer(client, matchId, "device-a"), rows, seen: await seenOf(rows), rules: null };
+    return { holder: await getMatchScorer(client, matchId, "device-a"), rows, seen: await seenOf(rows), version: "", rules: null };
   };
   const replace = async (rows: MatchRecord = mine, before = read(), deviceId = "device-a", as = client) =>
     replaceMatchRecord(as, deviceId, matchId, await before, { rows: rows as any, entries: [] });
@@ -73,7 +73,7 @@ describe("replacing the server's record", () => {
   it("leaves exactly this device's, and the time of the removed rows as it was", async () => {
     const { server, matchId, theirs, mine, replace } = twoRecords();
     const comment = server.seed("events", anEvent(matchId, null));
-    expect(await replace()).toMatchObject({ deviceId: "device-a" });
+    expect(await replace()).toBe(true);
     const stored = serverRows(server, matchId);
     for (const table of TABLES) {
       const expected = table === "events" ? [...mine.events, comment] : mine[table];
@@ -90,7 +90,7 @@ describe("replacing the server's record", () => {
     server.loseNextResponse(FUNCTION);
     expect(await reasonOf(replace())).toEqual({ kind: "temporary", code: "network" });
     const stored = serverRows(server, matchId);
-    expect(await replace()).toMatchObject({ deviceId: "device-a" });
+    expect(await replace()).toBe(true);
     expect(serverRows(server, matchId)).toEqual(stored);
   });
 
@@ -108,14 +108,33 @@ describe("replacing the server's record", () => {
       await before;
       change();
       const stored = serverRows(server, matchId);
-      expect(await replace(undefined, before)).toBeNull();
+      expect(await replace(undefined, before)).toBe(false);
       expect(serverRows(server, matchId)).toEqual(stored);
     }
     // Kept from both sides, whoever adds one.
     const before = read();
     await before;
     server.seed("events", anEvent(matchId, null));
-    expect(await replace(undefined, before)).not.toBeNull();
+    expect(await replace(undefined, before)).toBe(true);
+  });
+
+  it.each([["another device scores", "device-b"], ["nobody scores", null]])("says no, having written nothing, when %s by now", async (_, scorer) => {
+    const { server, matchId, read, replace } = twoRecords();
+    const before = read();
+    await before;
+    Object.assign(server.tables.get("matches")!.get(matchId)!, { scorer_device_id: scorer });
+    const stored = serverRows(server, matchId);
+    expect(await replace(undefined, before)).toBe(false);
+    expect(serverRows(server, matchId)).toEqual(stored);
+  });
+
+  it("asks whether the database has the function without touching anything", async () => {
+    const { server, matchId, client } = twoRecords();
+    const stored = serverRows(server, matchId);
+    await expect(checkCanReplace(client, "device-a", matchId)).resolves.toBeUndefined();
+    server.dropFunction("replace_match_record");
+    expect(await reasonOf(checkCanReplace(client, "device-a", matchId))).toEqual({ kind: "permanent", code: "server_outdated" });
+    expect(serverRows(server, matchId)).toEqual(stored);
   });
 
   it("isn't tried when a row read has no time it was written at", async () => {
@@ -123,7 +142,7 @@ describe("replacing the server's record", () => {
     const rows = serverRows(server, matchId);
     rows.score_points[0]._modified = null;
     expect(await seenOf(rows)).toBeNull();
-    const read = { holder: await getMatchScorer(client, matchId, "device-a"), rows, seen: null, rules: null };
+    const read = { holder: await getMatchScorer(client, matchId, "device-a"), rows, seen: null, version: "", rules: null };
     const reason = await reasonOf(replaceMatchRecord(client, "device-a", matchId, read, { rows: mine as any, entries: [] }));
     expect(reason).toMatchObject({ kind: "temporary" });
     expect(server.log.filter((entry) => entry.table === FUNCTION)).toEqual([]);
@@ -144,8 +163,6 @@ describe("replacing the server's record", () => {
       ["a policy", ({ server }) => server.denyWrites("sets", () => true), { kind: "permanent", code: "rls" }],
       ["a match that is gone", ({ server, matchId }) => server.hardDelete("matches", matchId), { kind: "permanent", code: "deleted_on_server" }],
       ["no function yet", ({ server }) => server.dropFunction("replace_match_record"), { kind: "permanent", code: "server_outdated" }],
-      ["another scorer", ({ server, matchId }) => server.setScorer(matchId, { deviceId: "device-b" }), { kind: "superseded" }],
-      ["no scorer", ({ server, matchId }) => Object.assign(server.tables.get("matches")!.get(matchId)!, { scorer_device_id: null }), { kind: "superseded" }],
     ];
     it.each(cases)("%s: nothing is written, and the reason is told", async (_, prepare, reason) => {
       const scene = twoRecords();
@@ -184,7 +201,7 @@ describe("replacing the server's record", () => {
       const { server, replace } = twoRecords();
       server.failNextOn(FUNCTION, fault);
       expect(await reasonOf(replace())).toEqual({ kind: "temporary", code });
-      expect(await replace()).not.toBeNull();
+      expect(await replace()).toBe(true);
     });
   });
 });
@@ -263,14 +280,14 @@ describe("the record of a match recorded with the app's commands", () => {
       for (const row of sent[table]) expect(Object.keys(row)).toEqual(fields);
       expect(fields.filter((field) => field.startsWith("_"))).toEqual([]);
     }
-    expect(await replaceMatchRecord(client, "device-a", matchId, read, local)).toMatchObject({ deviceId: "device-a" });
+    expect(await replaceMatchRecord(client, "device-a", matchId, read, local)).toBe(true);
     expect(liveIds(server.rows("events"))).toEqual(liveIds(sent.events as Row[]));
   });
 
   it("fills what an older version left out of a set, never with an empty value the server refuses", async () => {
     const { server, matchId, mine, replace } = twoRecords();
     for (const field of ["home_score", "first_lineup", "player_roles"]) delete mine.sets[1][field];
-    expect(await replace()).not.toBeNull();
+    expect(await replace()).toBe(true);
     expect(server.row("sets", mine.sets[1].id)).toMatchObject({ match_id: matchId, home_score: 0, first_lineup: {}, player_roles: {} });
   });
 });

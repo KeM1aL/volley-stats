@@ -1,14 +1,12 @@
 import { afterEach, beforeEach } from "vitest";
 import { pickSchemaFields } from "@/lib/rxdb/sync/helper";
 import type { SyncManagerOptions } from "@/lib/rxdb/sync/manager";
-import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
 import type { FakeSupabaseServer } from "../fakes/fake-supabase";
 import { createFakeServer } from "../helpers/server";
 import {
   AWAY_TEAM_ID,
   FORMAT_ID,
   HOME_TEAM_ID,
-  USER_ID,
   aScorePoint,
   aSet,
   seedServerMatch,
@@ -78,19 +76,3 @@ export async function leaveRescuableMatch(d: TestDevice, id: string) {
   await d.pending.collection.find().remove(); // the old version had no pending_changes
   return { set, point };
 }
-
-/** A match this device lost: tracked as lost with one superseded change (two with `withPoint`). Offline, so nothing is pruned or checked yet. */
-export async function leaveLostMatch(d: TestDevice, id: string, openedAt: string, withPoint = false) {
-  const set = aSet(id);
-  await d.db.sets.insert(set as any);
-  const point = aScorePoint(id, set.id, 1);
-  if (withPoint) await d.db.score_points.insert(point as any);
-  const tracked = new TrackedMatches(d.db);
-  await tracked.track(id, USER_ID, openedAt);
-  await tracked.setClaim(id, "lost", null);
-  await d.pending.supersedeMatch(id);
-  return { tracked, set, point };
-}
-
-export const alignmentFailed = (warn: { mock: { calls: unknown[][] } }) =>
-  warn.mock.calls.some(([message]) => String(message).includes("aligning it before pruning failed"));

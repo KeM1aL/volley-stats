@@ -1,4 +1,5 @@
-export type SyncErrorKind = "temporary" | "permanent" | "superseded";
+/** `other-scorer`: the server only takes the match's rows from another device. The row waits here. */
+export type SyncErrorKind = "temporary" | "permanent" | "other-scorer";
 export type SyncErrorCode =
   | "network"
   | "auth"
@@ -33,8 +34,6 @@ export interface PostgrestLikeError {
 
 /** After this many failures that connectivity can't explain, a row is rejected. */
 export const MAX_TEMPORARY_ATTEMPTS = 20;
-/** The same for a whole record (replace-record.ts), a much larger request. */
-export const MAX_RECORD_ATTEMPTS = 5;
 
 /** Tables of the same match: a missing parent there arrives through its own replication. */
 const IN_MATCH_TABLES = new Set(["matches", "sets", "player_stats"]);
@@ -48,7 +47,7 @@ export function classifyPushError(error: PostgrestLikeError, status: number): Cl
   const code = error.code ?? "";
   const message = error.message ?? "";
 
-  if (code === "P0001" && message === "scorer_mismatch") return { kind: "superseded", code: "scorer_mismatch" };
+  if (code === "P0001" && message === "scorer_mismatch") return { kind: "other-scorer", code: "scorer_mismatch" };
   if (code === "row_missing") return { kind: "permanent", code: "deleted_on_server" };
   if (code === "23503") {
     const table = referencedTable(error.details);
@@ -70,7 +69,7 @@ export function classifyPushError(error: PostgrestLikeError, status: number): Cl
 
 /** Network, auth and server outages never turn into rejections, however long they last. */
 export function countsTowardsAttemptLimit(code: SyncErrorCode): boolean {
-  return code === "parent_missing" || code === "unknown" || code === "too_slow";
+  return code === "parent_missing" || code === "unknown";
 }
 
 /**

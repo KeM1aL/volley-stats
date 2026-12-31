@@ -70,7 +70,7 @@ export class OtherDevice {
   async replace(): Promise<void> {
     const rows = serverRows(this.server, this.matchId);
     const holder = await getMatchScorer(this.client, this.matchId, this.deviceId);
-    const read = { holder, rows, seen: await seenOf(rows), rules: null };
+    const read = { holder, rows, seen: await seenOf(rows), version: "", rules: null };
     const local = { rows: this.rows as any, entries: [] };
     if (!(await replaceMatchRecord(this.client, this.deviceId, this.matchId, read, local))) throw new Error("the match changed");
   }

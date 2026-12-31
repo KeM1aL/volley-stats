@@ -6,7 +6,7 @@ import { createTestDb } from "../helpers/test-db";
 import { aScorePoint, aSet } from "../helpers/fixtures";
 
 const MATCH = "20000000-0000-4000-8000-000000000001";
-const ok: ClaimCheck = async () => "ok";
+const ok: ClaimCheck = async () => true;
 
 describe("parentRefs", () => {
   it("lists the in-match parents of a point, not its stat (no foreign key there)", () => {
@@ -72,21 +72,8 @@ describe("push gate", () => {
     });
   });
 
-  it("supersedes a row whose parent was superseded", async () => {
-    const set = aSet(MATCH);
-    await db.sets.insert(set as any);
-    await pending.supersedeMatch(MATCH);
-    const gate = createPushGate({ table: "score_points", matchId: MATCH, pending, claim: ok });
-    expect(await gate.check(aScorePoint(MATCH, set.id, 1) as any)).toEqual({ kind: "supersede" });
-  });
-
-  it("supersedes every row once the claim is lost", async () => {
-    const gate = createPushGate({ table: "sets", matchId: MATCH, pending, claim: async () => "lost" });
-    expect(await gate.check(aSet(MATCH) as any)).toEqual({ kind: "supersede" });
-  });
-
-  it("waits while an offline claim can't be confirmed", async () => {
-    const gate = createPushGate({ table: "sets", matchId: MATCH, pending, claim: async () => "unavailable" });
+  it("waits, whatever the row, until this device may send the match", async () => {
+    const gate = createPushGate({ table: "sets", matchId: MATCH, pending, claim: async () => false });
     expect(await gate.check(aSet(MATCH) as any)).toEqual({ kind: "wait", reason: "claim" });
   });
 });

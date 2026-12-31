@@ -32,8 +32,7 @@ export interface SyncUser {
 export type GateDecision =
   | { kind: "send" }
   | { kind: "wait"; reason: "claim" | "parents" }
-  | { kind: "reject"; error: ClassifiedError }
-  | { kind: "supersede" };
+  | { kind: "reject"; error: ClassifiedError };
 
 export interface PushGate {
   check(doc: WithDeleted<any>): Promise<GateDecision>;
@@ -41,7 +40,8 @@ export interface PushGate {
 
 export interface PushReporter {
   rejected(doc: WithDeleted<any>, error: ClassifiedError, opts: { neverUploaded: boolean }): Promise<void>;
-  superseded(doc: WithDeleted<any>): Promise<void>;
+  /** The server refused a row because another device scores the match. The row waits, and is sent again if it doesn't. */
+  otherScorer(): Promise<void>;
   /** The server couldn't be reached, or there is no session to reach it with: nobody can tell who scores the match. */
   unreachable(): Promise<void>;
   /** Called for failures that count towards MAX_TEMPORARY_ATTEMPTS; returns the attempts so far. */

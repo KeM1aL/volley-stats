@@ -13,8 +13,9 @@ describe("whether this device may write a match", () => {
   it.each([
     { claim: "held", allowed: true, because: "scoring is held and the match was read since" },
     { claim: "pending-force", allowed: true, because: "the person chose to score without the server" },
+    { claim: "two-scores", allowed: true, because: "scoring goes on until the person chose one of the two scores" },
     { claim: null, allowed: false, because: "nobody asked the server yet" },
-    { claim: "settling", allowed: false, because: "the match is being replaced by one of the two records" },
+    { claim: "settling", allowed: false, because: "the match here is becoming the server's" },
     { claim: "lost", allowed: false, because: "another device scores it" },
   ] as const)("is $allowed for a claim $claim: $because", async ({ claim, allowed }) => {
     expect(mayWriteMatch(entry(claim))).toBe(allowed);
@@ -104,24 +105,40 @@ describe("recording an action from the screen", () => {
       await d.db.score_points.insert(points[1] as any);
     });
     await losing;
-    expect(await d.manager.tracked.entry(matchId)).toMatchObject({ claim: "lost" });
-    for (const point of points) expect((await d.pending.get("score_points", point.id))?.status).toBe("superseded");
+    expect(await d.manager.tracked.entry(matchId)).toMatchObject({ claim: "two-scores" });
+    for (const point of points) expect((await d.pending.get("score_points", point.id))?.status).toBe("pending");
+  });
+
+  it("is refused once scoring is lost", async () => {
+    const d = await suite.device();
+    await d.signIn();
+    const matchId = suite.matchId();
+    await d.scoreMatch(matchId);
+    await d.startSet(matchId);
+    await d.settle(matchId);
+    const state = await d.screen(matchId);
+    suite.server().setScorer(matchId, { deviceId: "device-b", name: "Sam" });
+    await d.manager.checkClaims();
     const write = vi.fn();
     await expect(d.manager.record(matchId, state, write)).rejects.toEqual(movedError);
     expect(write).not.toHaveBeenCalled();
   });
 
-  it("marks the match lost before its unsent rows, so nothing is written in between", async () => {
+  it("is unsent work when it was being marked as scoring was lost: a person chooses", async () => {
     const d = await suite.device();
     await d.signIn();
     const matchId = suite.matchId();
     await d.scoreMatch(matchId);
+    const set = aSet(matchId);
     suite.server().setScorer(matchId, { deviceId: "device-b", name: "Sam" });
-    let claimWhenSuperseding: ClaimState | null | undefined;
-    vi.spyOn(d.pending, "supersedeMatch").mockImplementation(async () => {
-      claimWhenSuperseding = (await d.manager.tracked.entry(matchId))?.claim;
+    // Written by another tab right before this one notes the loss.
+    const setClaim = d.manager.tracked.setClaim.bind(d.manager.tracked);
+    vi.spyOn(d.manager.tracked, "setClaim").mockImplementation(async (id, claim, lostTo) => {
+      if (claim === "lost") await d.db.sets.insert(set as any);
+      return setClaim(id, claim, lostTo);
     });
     await d.manager.checkClaims();
-    expect(claimWhenSuperseding).toBe("lost");
+    expect(await d.manager.tracked.entry(matchId)).toMatchObject({ claim: "two-scores" });
+    expect(await d.db.sets.findOne(set.id).exec()).not.toBeNull();
   });
 });

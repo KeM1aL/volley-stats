@@ -6,8 +6,10 @@ import { AWAY_TEAM_ID, HOME_TEAM_ID, USER_ID, aFormat, anEvent, aPlayerStat, aSc
 import { OtherDevice } from "../helpers/other-device";
 import { expectServerEqualsDevice, testUser, type TestDevice } from "../helpers/test-device";
 import { sleep, waitFor } from "../helpers/wait";
-import type { FakeSupabaseServer, Row } from "../fakes/fake-supabase";
+import type { FakeQuery, FakeSupabaseServer, Row } from "../fakes/fake-supabase";
 import { daysAgo, setupManagerSuite } from "./manager-helpers";
+
+const LATE_PLAYER = "10000000-0000-4000-8000-0000000000a9";
 
 /** Ordinary matches whose rows were once taken for what a cut replacement leaves, or for uploaded ones, and removed. */
 describe("nothing of a match is lost", () => {
@@ -94,7 +96,10 @@ describe("nothing of a match is lost", () => {
       await other.takeScoring();
       await other.adopt();
       d.goOnline();
-      await waitFor(async () => (await claimOf()) === "lost", { message: "the other device's" });
+      // The set's score is unsent: the person keeps the one on the server.
+      await waitFor(async () => (await claimOf()) === "two-scores", { message: "a choice" });
+      await d.manager.keepScore(matchId, "server", (await d.manager.readBothScores(matchId))!.seen);
+      expect(await claimOf()).toBe("lost");
       await expectAllThere(setId);
     });
 
@@ -225,7 +230,7 @@ describe("nothing of a match is lost", () => {
       await expectAllSent();
     });
 
-    it("are still sent after the match was edited on the website, which restarts its replications", async () => {
+    it("are still sent after the match was edited on the website", async () => {
       await firstOneSent();
       server.editAsWebsite("matches", matchId, { location: "Gym" });
       d.goOffline();
@@ -316,5 +321,37 @@ describe("nothing of a match is lost", () => {
     expect(await d.pending.get("matches", matchId)).toMatchObject({ status: "pending" });
     d.goOnline();
     await waitFor(() => server.row("matches", matchId)!.home_available_players.length === 3, { message: "both sent" });
+  });
+
+  it("a late player whose upload is confirmed while the match is read from the server never leaves the match", async () => {
+    await d.scoreMatch(matchId);
+    const [setId] = await d.recordSets(matchId, [3]);
+    await d.settle(matchId);
+    server.hang("matches", (query) => query.op === "update");
+    await d.db.matches.findOne(matchId).update({ $push: { home_available_players: LATE_PLAYER } });
+    await waitFor(() => server.hungCount === 1, { message: "the player on the way" });
+    // An action recorded while the player is missing here would upload the list without them.
+    const lists: boolean[] = [];
+    const watching = d.db.matches.findOne(matchId).$.subscribe((match) => lists.push(!!match?.home_available_players?.includes(LATE_PLAYER)));
+    d.goOffline();
+    await d.recordRally(matchId, setId, 4);
+    await waitFor(async () => (await claimOf()) === "pending-force", { message: "without network" });
+    server.seed("matches", { ...server.row("matches", matchId)!, scorer_device_id: null });
+    // The match row is read without the player; the events come after.
+    server.hang("events", (query) => query.op === "select" && (query as FakeQuery).max === 500);
+    d.goOnline();
+    await waitFor(() => server.hungCount > 1, { message: "the match being read" });
+    await sleep(50);
+    server.releaseOldest();
+    await waitFor(() => server.row("matches", matchId)!.home_available_players.includes(LATE_PLAYER), { message: "the player sent" });
+    await sleep(50);
+    server.releaseHung();
+    await waitFor(async () => (await claimOf()) === "held", { message: "scoring held" });
+    await d.settle(matchId);
+    await sleep(100);
+    expect(server.row("matches", matchId)!.home_available_players).toContain(LATE_PLAYER);
+    watching.unsubscribe();
+    expect(new Set(lists)).toEqual(new Set([true]));
+    await expectServerEqualsDevice(d, matchId);
   });
 });

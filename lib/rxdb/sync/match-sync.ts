@@ -15,10 +15,8 @@ export interface MatchSyncDeps {
   claim: ClaimCheck;
   /** Called with rows of the server before they enter the match on this device; throws while they must not. */
   pullGate(matchId: string, table: MatchCollectionName, rows: Record<string, any>[]): Promise<void>;
-  onSuperseded(matchId: string): Promise<void>;
+  onOtherScorer(matchId: string): Promise<void>;
   onUnreachable(matchId: string): Promise<void>;
-  /** A table is in sync: something of the match may just have become fully uploaded. */
-  onIdle(matchId: string): Promise<void>;
   onSynced(matchId: string): Promise<void>;
   waitForLeadership: boolean;
   retryTime: number;
@@ -103,7 +101,6 @@ export class MatchSync {
     if (!(await this.isInSync(state))) return;
     const graceEndsInMs = await this.deps.pending.clearSettled(this.deps.db, this.matchId, table, before);
     this.scheduleSettleCheck(table, graceEndsInMs, settleAgain);
-    await this.deps.onIdle(this.matchId);
   }
 
   /**
@@ -154,13 +151,10 @@ export class MatchSync {
   }
 
   private reporter(table: MatchCollectionName): PushReporter {
-    const { pending, onSuperseded, onUnreachable } = this.deps;
+    const { pending, onOtherScorer, onUnreachable } = this.deps;
     return {
       rejected: (doc, error, opts) => pending.reject(table, doc, error, opts),
-      superseded: async (doc) => {
-        await pending.supersede(table, doc);
-        await onSuperseded(this.matchId);
-      },
+      otherScorer: () => onOtherScorer(this.matchId),
       unreachable: () => onUnreachable(this.matchId),
       temporaryFailure: (doc) => pending.recordAttempt(table, doc),
       neverUploaded: (docId) => pending.isNeverUploaded(table, docId),

@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { changedElsewhere, completeness, goesFurther, type MatchRecord } from "@/lib/rxdb/sync/match-record";
+import { completeness, goesFurther, summarize, type MatchRecord } from "@/lib/rxdb/sync/match-record";
 import type { ScoringRules } from "@/lib/matches/set-winner";
-import { aPlayerStat, aScorePoint, aSet, anEvent, HOME_TEAM_ID } from "../helpers/fixtures";
+import { aPlayerStat, aScorePoint, aSet, anEvent } from "../helpers/fixtures";
 
 const MATCH = "20000000-0000-4000-8000-000000000001";
 /** Two sets to win, five points each. */
@@ -135,61 +134,41 @@ describe("the more complete of two records", () => {
   });
 });
 
-describe("whether another device changed the match", () => {
-  it("is so when the server has a row this device never had", () => {
-    const here = played("HH");
-    for (const table of ["sets", "score_points", "player_stats", "events"] as const) {
-      const server = copy(here);
-      const setId = here.sets[0].id as string;
-      const row = {
-        sets: aSet(MATCH, { set_number: 2 }),
-        score_points: aScorePoint(MATCH, setId, 3),
-        player_stats: aPlayerStat(MATCH, setId),
-        events: anEvent(MATCH, setId),
-      }[table];
-      server[table].push(live(row));
-      expect(changedElsewhere(server, here), table).toBe(true);
-    }
+describe("a set of an old match without points nor score", () => {
+  // It made the whole record count as NaN, and the shorter one the fuller.
+  it("counts for nothing, and hides nothing", () => {
+    const old = live(aSet(MATCH, { set_number: 3 })) as Record<string, unknown>;
+    delete old.home_score;
+    delete old.away_score;
+    const longer = played("HHA", "HH");
+    longer.sets.push(old as any);
+    expect(completeness(longer, emptyRecord(), FORMAT).rallies).toBe(5);
+    expect(isMoreComplete(longer, played("HH"), FORMAT)).toBe(true);
+    expect(isMoreComplete(played("HH"), longer, FORMAT)).toBe(false);
+    expect(summarize(longer).sets).toEqual([{ number: 1, home: 2, away: 1 }, { number: 2, home: 2, away: 0 }, { number: 3, home: 0, away: 0 }]);
   });
+});
 
-  it("is so when the server deleted a row this device has", () => {
-    const here = played("HH");
-    const server = copy(here);
-    server.score_points[1]._deleted = true;
-    expect(changedElsewhere(server, here)).toBe(true);
-  });
-
-  it("is not so for this device's own unsent work: points and undos the server doesn't have", () => {
-    const here = played("HHA");
-    const server = copy(here);
-    server.score_points.pop();
-    here.score_points[0]._deleted = true;
-    expect(changedElsewhere(server, here)).toBe(false);
-  });
-
-  it("is not so for a row this device had deleted on the server itself, then recorded again", () => {
-    const here = played("HH");
-    const event = live(anEvent(MATCH, here.sets[0].id as string));
-    here.events.push(event);
-    const server = copy(here);
-    server.events[0]._deleted = true;
-    expect(changedElsewhere(server, here)).toBe(true);
-    expect(changedElsewhere(server, here, new Set([event.id]))).toBe(false);
-  });
-
-  it("is not so for a claim, an edit of the match, or a set row with another score", () => {
-    const here = played("HH");
-    here.matches.push(live({ id: MATCH, location: null }));
-    const server = copy(here);
-    Object.assign(server.matches[0], { location: "Gym", updated_at: new Date().toISOString() });
-    Object.assign(server.sets[0], { home_score: 1 });
-    expect(changedElsewhere(server, here)).toBe(false);
-  });
-
-  it("is not so for a comment outside the sets, kept from both sides anyway", () => {
-    const here = played("HH");
-    const server = copy(here);
-    server.events.push(live(anEvent(MATCH, null, { team_id: HOME_TEAM_ID, id: randomUUID() })));
-    expect(changedElsewhere(server, here)).toBe(false);
+describe("a score in numbers", () => {
+  it("counts the live rows of live sets, the score from the last point, and the latest action by its time", () => {
+    const record = played("HHA", "HH");
+    Object.assign(record.sets[0], { home_score: 9, away_score: 9 });
+    const [first, second] = record.sets;
+    const at = "2026-12-31T20:00:00.000Z";
+    record.player_stats.push(live(aPlayerStat(MATCH, first.id as string, { created_at: at })));
+    record.player_stats.push({ ...aPlayerStat(MATCH, first.id as string), _deleted: true });
+    record.events.push(live(anEvent(MATCH, first.id as string, { created_at: "2026-12-31T21:00:00.000+01:00" })), live(anEvent(MATCH, null)));
+    for (const row of [...record.score_points]) row.created_at = "2026-12-31T19:00:00.000Z";
+    record.score_points.find((point) => point.set_id === second.id)!._deleted = true;
+    expect(summarize(record)).toEqual({
+      sets: [{ number: 1, home: 2, away: 1 }, { number: 2, home: 2, away: 0 }],
+      points: 4,
+      statistics: 1,
+      events: 1,
+      lastActionAt: at,
+    });
+    second._deleted = true;
+    expect(summarize(record)).toMatchObject({ sets: [{ number: 1 }], points: 3 });
+    expect(summarize(emptyRecord())).toEqual({ sets: [], points: 0, statistics: 0, events: 0, lastActionAt: null });
   });
 });

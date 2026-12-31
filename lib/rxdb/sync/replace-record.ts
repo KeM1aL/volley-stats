@@ -2,7 +2,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { WithDeleted } from "rxdb";
 import { classifyPushError, referencedTable, type ClassifiedError, type PostgrestLikeError } from "./errors";
 import { isLooseEvent, recordRows, type MatchRecord } from "./match-record";
-import { toScorerInfo, type ScorerInfo } from "./scorer-claim";
 import { mergedMatch, type LocalRecord, type ServerRecord } from "./settlement";
 
 /**
@@ -86,9 +85,21 @@ function classify(error: PostgrestLikeError, status: number): ClassifiedError {
   return reason.code === "unknown" && code.startsWith("23") ? { kind: "permanent", code: "invalid_data" } : reason;
 }
 
+type Send = { p_seen: string; p_record: object };
+
+async function call(client: SupabaseClient<any>, deviceId: string, matchId: string, sent: Send) {
+  return client.rpc("replace_match_record", { p_match_id: matchId, ...sent }).setHeader("x-device-id", deviceId);
+}
+
+/** Throws ReplaceError when the database doesn't have the function. An empty record is refused before anything is read. */
+export async function checkCanReplace(client: SupabaseClient<any>, deviceId: string, matchId: string): Promise<void> {
+  const { error, status } = await call(client, deviceId, matchId, { p_seen: "", p_record: {} });
+  if (error && error.code !== "22023") throw new ReplaceError(classify(error, status));
+}
+
 /**
- * Puts this device's record in the place of the server's, as it was read. Returns who scores the match, this device,
- * once the server has the record; null when the match changed since it was read. Throws ReplaceError otherwise.
+ * Puts this device's record in the place of the server's, as it was read. False when the match changed since, or when
+ * another device scores it by now: nothing changed then. Throws ReplaceError otherwise.
  */
 export async function replaceMatchRecord(
   client: SupabaseClient<any>,
@@ -96,13 +107,11 @@ export async function replaceMatchRecord(
   matchId: string,
   server: ServerRecord,
   local: LocalRecord
-): Promise<ScorerInfo | null> {
-  // Without all the times read, the function can't tell whether the match is still the one compared.
+): Promise<boolean> {
+  // Without all the times read, the function can't tell whether the match is still the one that was read.
   if (!server.seen) throw new ReplaceError({ kind: "temporary", code: "unknown" });
-  const { data, error, status } = await client
-    .rpc("replace_match_record", { p_match_id: matchId, p_seen: server.seen, p_record: recordToSend(server.rows, local) })
-    .setHeader("x-device-id", deviceId);
-  if (!error) return toScorerInfo(data);
-  if (error.code === "P0001" && error.message === "match_changed") return null;
+  const { error, status } = await call(client, deviceId, matchId, { p_seen: server.seen, p_record: recordToSend(server.rows, local) });
+  if (!error) return true;
+  if (error.code === "P0001" && ["match_changed", "scorer_mismatch"].includes(error.message)) return false;
   throw new ReplaceError(classify(error, status));
 }

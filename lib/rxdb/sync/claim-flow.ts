@@ -4,21 +4,23 @@ import type { ClaimState } from "./tracked-matches";
 /** What the live page asks before scoring (components/sync/scorer-claim-dialog.tsx). */
 export type ClaimPrompt = { kind: "taken"; holder: ScorerInfo } | { kind: "offline" } | { kind: "forbidden" };
 
-/** What came of asking the server for scoring, without forcing it. `personDecides`: see ClaimResult. */
+/** What came of asking the server for scoring, without forcing it. */
 export type ClaimAnswer =
-  | { kind: "taken"; holder: ScorerInfo; personDecides?: true }
+  | { kind: "taken"; holder: ScorerInfo }
   | { kind: "forbidden" }
   | { kind: "claimed" }
   | { kind: "unreachable" };
 
-/** What the live page does after it took scoring from another device. */
+/** What the live page does after the person took scoring from another device. */
 export type ClaimFollowUp =
   /** The server named another device: scoring stays where it is. */
   | "not-claimed"
   /** Scoring is ours but the server's match couldn't be read: scoring stays blocked. */
   | "refresh-failed"
-  /** Scoring is ours and the match on this device is the one to go on with: show it. */
-  | "reload";
+  /** Scoring is ours and the match on this device is the server's: show it. */
+  | "reload"
+  /** This device has something unsent: nothing was taken, a person chooses one of the two scores first. */
+  | "two-scores";
 
 /**
  * What confirming the "score on this device" prompt amounts to. A lost claim is only taken back online, and an
@@ -31,8 +33,7 @@ export function offlineConfirmFollowUp(claim: ClaimState | null | undefined): "n
 /**
  * The prompt once the server answered. The page may have stopped waiting for it (it opened as if offline). `claim`: this
  * device's claim now. Another device holding the match is only a question for a device that has no claim: a lost one
- * shows a banner, and any other means that the person already chose to score here. Unless this device no longer takes
- * scoring by itself for the record it made without the server (`personDecides`).
+ * shows a banner, and any other means that the person already chose to score here.
  */
 export function promptAfterClaim(
   answer: ClaimAnswer,
@@ -47,7 +48,6 @@ export function promptAfterClaim(
     case "forbidden":
       return answer;
     case "taken":
-      if (claim && !(answer.personDecides && claim === "pending-force")) return current;
-      return { kind: "taken", holder: answer.holder };
+      return claim ? current : { kind: "taken", holder: answer.holder };
   }
 }

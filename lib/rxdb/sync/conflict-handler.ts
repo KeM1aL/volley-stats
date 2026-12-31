@@ -47,3 +47,23 @@ export const matchConflictHandler: RxConflictHandler<any> = {
     return updatedAtMicros(newDocumentState) > updatedAtMicros(realMasterState) ? newDocumentState : realMasterState;
   },
 };
+
+const PLAYER_LISTS = new Set(["home_available_players", "away_available_players"]);
+
+/**
+ * The match row is also edited on the website (date, place) and by the device that adds a late player: only what this
+ * device changed since the version it knew replaces the server's, and the players of both are kept.
+ */
+export const matchRowConflictHandler: RxConflictHandler<any> = {
+  isEqual: matchConflictHandler.isEqual,
+  resolve: async (input, context) => {
+    const { newDocumentState: mine, assumedMasterState: known, realMasterState: theirs } = input;
+    if (!known) return matchConflictHandler.resolve(input, context);
+    const merged: Record<string, unknown> = { ...theirs };
+    for (const field of Object.keys(mine)) {
+      if (docsEqual({ value: mine[field] }, { value: known[field] })) continue;
+      merged[field] = PLAYER_LISTS.has(field) ? [...new Set([...(theirs[field] ?? []), ...(mine[field] ?? [])])] : mine[field];
+    }
+    return merged as typeof mine;
+  },
+};

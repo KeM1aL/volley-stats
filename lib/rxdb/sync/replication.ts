@@ -167,7 +167,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     : undefined;
 
   // Rows (by id, with the JSON of the state) that reached a final outcome during a batch that is
-  // then retried: accepted, rejected or superseded. They are not sent or reported again.
+  // then retried: accepted or rejected. They are not sent or reported again.
   // Conflicts are not final (RxDB resolves them), so they are not recorded.
   const settled = new Map<string, string>();
 
@@ -198,11 +198,6 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               retryReasons.push(`${id}: waiting for ${decision.reason}`);
               break;
             }
-            if (decision.kind === "supersede") {
-              await reporter?.superseded(doc);
-              settled.set(id, docState);
-              continue;
-            }
             if (decision.kind === "reject") {
               await reporter?.rejected(doc, decision.error, { neverUploaded: !row.assumedMasterState });
               settled.set(id, docState);
@@ -223,10 +218,11 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
             }
 
             const classified = classifyPushError(outcome.error, outcome.status);
-            if (classified.kind === "superseded") {
-              await reporter?.superseded(doc);
-              settled.set(id, docState);
-              continue;
+            if (classified.kind === "other-scorer") {
+              // Not an outcome: the row stays unsent. The next ones would be refused too.
+              retryReasons.push(`${id}: ${classified.code}`);
+              await reporter?.otherScorer();
+              break;
             }
             if (classified.kind === "permanent") {
               await reporter?.rejected(doc, classified, { neverUploaded: outcome.phase === "insert" });

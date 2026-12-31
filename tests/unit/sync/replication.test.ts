@@ -12,7 +12,7 @@ import { holdsFor, sleep, waitFor } from "../helpers/wait";
 function recordingReporter(neverUploaded = new Set<string>(), notCreatedHere = new Set<string>()) {
   const calls = {
     rejected: [] as Array<{ id: string; code: string; neverUploaded: boolean }>,
-    superseded: [] as string[],
+    otherScorer: 0,
     attempts: [] as string[],
     unreachable: 0,
   };
@@ -20,8 +20,8 @@ function recordingReporter(neverUploaded = new Set<string>(), notCreatedHere = n
     rejected: async (doc, error, opts) => {
       calls.rejected.push({ id: doc.id, code: error.code, neverUploaded: opts.neverUploaded });
     },
-    superseded: async (doc) => {
-      calls.superseded.push(doc.id);
+    otherScorer: async () => {
+      calls.otherScorer += 1;
     },
     unreachable: async () => {
       calls.unreachable += 1;
@@ -245,7 +245,7 @@ describe("replicateSupabase", () => {
     const state = replicate("sets", { reporter, identifier: "fresh_after_upgrade" });
     await waitFor(() => calls.rejected.length > 0, { message: "the edited row rejected" });
     await state.awaitInSync();
-    await holdsFor(() => calls.rejected.length === 1 && calls.superseded.length === 0, 200, "the edited row stays the only rejection");
+    await holdsFor(() => calls.rejected.length === 1 && calls.otherScorer === 0, 200, "the edited row stays the only rejection");
     expect(calls.rejected).toEqual([{ id: edited.id, code: "rls", neverUploaded: true }]);
   });
 
@@ -328,7 +328,7 @@ describe("replicateSupabase", () => {
     expect(calls.rejected).toHaveLength(1);
   });
 
-  it("reports rows refused because another device scores the match", async () => {
+  it("says that another device scores the match, and keeps the row to send", async () => {
     await setup();
     server.setScorer(matchId, { deviceId: "device-b" });
     const { reporter, calls } = recordingReporter();
@@ -336,8 +336,11 @@ describe("replicateSupabase", () => {
     await state.awaitInitialReplication();
     const set = aSet(matchId);
     await db.sets.insert(set as any);
-    await waitFor(() => calls.superseded.includes(set.id), { message: "superseded reported" });
+    await waitFor(() => calls.otherScorer > 0, { message: "the other scorer reported" });
     expect(server.row("sets", set.id)).toBeUndefined();
+    expect(calls.rejected).toEqual([]);
+    server.setScorer(matchId, { deviceId: "device-a" });
+    await waitFor(() => !!server.row("sets", set.id), { message: "sent once this device scores" });
   });
 
   it("retries through a network outage without counting attempts", async () => {

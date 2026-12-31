@@ -17,7 +17,7 @@ describe("offlineConfirmFollowUp", () => {
   });
 
   it("scores offline otherwise", () => {
-    for (const claim of ["held", "pending-force", null, undefined] as const) {
+    for (const claim of ["held", "pending-force", "two-scores", null, undefined] as const) {
       expect(offlineConfirmFollowUp(claim)).toBe("scoring-offline");
     }
   });
@@ -56,16 +56,9 @@ describe("promptAfterClaim", () => {
     expect(promptAfterClaim(taken, null, "pending-force")).toBeNull();
     // The choice was already confirmed by the server, before this older answer arrived.
     expect(promptAfterClaim(taken, null, "held")).toBeNull();
-    // Or is being compared with the other device's record.
+    // Or it is becoming the server's, or asks another question.
     expect(promptAfterClaim(taken, null, "settling")).toBeNull();
-  });
-
-  it("asks when this device no longer takes scoring by itself for its record", () => {
-    const left: ClaimAnswer = { kind: "taken", holder, personDecides: true };
-    expect(promptAfterClaim(left, null, "pending-force")).toEqual({ kind: "taken", holder });
-    // Settled or lost since that answer.
-    expect(promptAfterClaim(left, null, "held")).toBeNull();
-    expect(promptAfterClaim(left, null, "lost")).toBeNull();
+    expect(promptAfterClaim(taken, null, "two-scores")).toBeNull();
   });
 
   it("leaves a match known to be lost to its banner", () => {

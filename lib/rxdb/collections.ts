@@ -31,7 +31,7 @@ import {
   setSchema,
   teamSchema,
 } from "./schema";
-import { matchConflictHandler } from "./sync/conflict-handler";
+import { matchConflictHandler, matchRowConflictHandler } from "./sync/conflict-handler";
 import { installPendingHooks, pendingChangeSchema, PendingChanges, type PendingChange } from "./sync/pending-changes";
 import { MATCH_COLLECTIONS } from "./sync/types";
 
@@ -106,7 +106,7 @@ export async function setupCollections(db: LocalDatabase): Promise<PendingChange
       // Devices that pulled players before archived_at existed: active until the re-pull says otherwise.
       migrationStrategies: { 1: (doc: any) => ({ ...doc, archived_at: null }) },
     },
-    matches: { schema: matchSchema, conflictHandler: matchConflictHandler },
+    matches: { schema: matchSchema, conflictHandler: matchRowConflictHandler },
     sets: { schema: setSchema, conflictHandler: matchConflictHandler },
     events: { schema: eventSchema, conflictHandler: matchConflictHandler },
     score_points: { schema: scorePointSchema, conflictHandler: matchConflictHandler },

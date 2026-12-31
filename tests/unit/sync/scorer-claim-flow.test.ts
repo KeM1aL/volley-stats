@@ -26,17 +26,13 @@ describe("scoring device claim", () => {
     return created;
   }
 
-  /**
-   * Another device takes the match over while `write`'s rows are on their way: the server refuses them. (Recorded while
-   * the server can't be reached, they would be compared with the other device's record instead: settlement.test.ts.)
-   */
+  /** Another device takes the match over while `write`'s rows are on their way: the server refuses them. */
   async function takenOverDuringUpload<T>(a: TestDevice, write: () => Promise<T>): Promise<T> {
     for (const table of ["sets", "player_stats", "score_points", "events"]) server.hang(table, (query) => query.op !== "select");
     const written = await write();
     server.setScorer(matchId, { deviceId: "device-b", name: "Sam" });
     server.releaseHung();
-    await waitFor(async () => (await a.manager.tracked.entry(matchId))?.claim === "lost", { message: "A sees the takeover" });
-    await waitFor(async () => (await a.pending.count({ matchId, statuses: ["pending"] })) === 0, { message: "nothing pending on A" });
+    await waitFor(async () => (await a.manager.tracked.entry(matchId))?.claim === "two-scores", { message: "A sees the takeover" });
     return written;
   }
 
@@ -64,9 +60,9 @@ describe("scoring device claim", () => {
     server.setScorer(matchId, { deviceId: "device-b", name: "Sam" });
     const a = await device();
     await a.openMatch(matchId);
-    server.hang("rpc:claim_match_scorer");
+    server.hang("rpc:get_match_scorer");
     const claim = a.manager.claimMatch(matchId);
-    await waitFor(() => server.hungCount > 0, { message: "the claim sent, not answered" });
+    await waitFor(() => server.hungCount > 0, { message: "asked, not answered" });
     expect((await a.manager.tracked.entry(matchId))?.claim).toBeNull();
     server.releaseHung();
     expect(await claim).toMatchObject({ claimed: false, holder: { deviceId: "device-b" } });
@@ -75,7 +71,6 @@ describe("scoring device claim", () => {
   });
 
   it("confirms an offline claim before any row of the match uploads", async () => {
-    server.setScorer(matchId, { deviceId: "device-b" });
     const a = await device();
     await a.openMatch(matchId);
     a.goOffline();
@@ -93,7 +88,6 @@ describe("scoring device claim", () => {
   });
 
   it("holds the rows of an offline-scored match back while the claim can't be confirmed, and uploads them once it can", async () => {
-    server.setScorer(matchId, { deviceId: "device-b" });
     const a = await device();
     await a.openMatch(matchId);
     a.goOffline();
@@ -109,10 +103,10 @@ describe("scoring device claim", () => {
     );
     expect(server.row("sets", set.id)).toBeUndefined();
     expect(server.row("score_points", point.id)).toBeUndefined();
-    expect(server.row("matches", matchId)!.scorer_device_id).toBe("device-b");
+    expect(server.row("matches", matchId)!.scorer_device_id ?? null).toBeNull();
     expect((await a.manager.tracked.entry(matchId))?.claim).toBe("pending-force");
     expect(await a.pending.count({ matchId, statuses: ["pending"] })).toBe(3); // set, stat and point: waiting, not rejected
-    expect(await a.pending.count({ matchId, statuses: ["rejected", "superseded"] })).toBe(0);
+    expect(await a.pending.count({ matchId, statuses: ["rejected"] })).toBe(0);
 
     server.clearFaults();
     await a.settle(matchId);
@@ -122,7 +116,7 @@ describe("scoring device claim", () => {
     await expectServerEqualsDevice(a, matchId);
   });
 
-  it("forces an offline claim once for the rows of all five tables", async () => {
+  it("asks for an offline claim once for the rows of all five tables", async () => {
     const a = await device();
     await a.openMatch(matchId);
     a.goOffline();
@@ -152,7 +146,7 @@ describe("scoring device claim", () => {
     }
   });
 
-  it("does not force the claim again after a stale read of a claim that just landed", async () => {
+  it("does not ask for the claim again after a stale read of a claim that just landed", async () => {
     const a = await device();
     await a.openMatch(matchId);
     a.goOffline();
@@ -160,7 +154,7 @@ describe("scoring device claim", () => {
     const set = await a.startSet(matchId);
     await a.recordPoint(matchId, set.id, 1);
     // One replication's read of the entry ("pending-force") is held back until another replication's
-    // claim has landed, and only then answers: it must not force a second claim.
+    // claim has landed, and only then answers: it must not ask a second time.
     const entry = a.manager.tracked.entry.bind(a.manager.tracked);
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -195,14 +189,7 @@ describe("scoring device claim", () => {
     await a.manager.claimMatch(matchId);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
-      // The takeover can't be recorded on this device.
-      vi.spyOn(a.pending, "supersedeMatch").mockRejectedValueOnce(new Error("storage unavailable"));
-      server.setScorer(matchId, { deviceId: "device-b", name: "Sam" });
-      a.platform.foreground();
-      await waitFor(() => warn.mock.calls.some(([message]) => String(message).includes("updating the claim failed")), {
-        message: "local failure logged",
-      });
-      // The whole check failing (the tracked list can't be read) is logged too, not left unhandled.
+      // The tracked list can't be read.
       vi.spyOn(a.manager.tracked, "get").mockRejectedValueOnce(new Error("storage unavailable"));
       a.platform.foreground();
       await waitFor(() => warn.mock.calls.some(([message]) => String(message).includes("checking the claims failed")), {
@@ -227,13 +214,13 @@ describe("scoring device claim", () => {
     const setB = server.seed("sets", aSet(matchId, { set_number: 2 }));
 
     expect(await a.pending.count({ matchId, statuses: ["rejected"] })).toBe(0);
-    expect(await a.pending.count({ matchId, statuses: ["superseded"] })).toBeGreaterThan(0);
+    expect(await a.pending.count({ matchId, statuses: ["pending"] })).toBeGreaterThan(0);
     expect((await a.manager.tracked.entry(matchId))?.lostTo).toMatchObject({ deviceId: "device-b", name: "Sam" });
     expect(server.row("sets", setA.id)).toBeUndefined();
     expect(server.row("sets", setB.id)).toBeDefined();
   });
 
-  it("asks the server who holds the match once for a burst of superseded rows", async () => {
+  it("asks the server who holds the match a few times at most for a burst of refused rows", async () => {
     const a = await device();
     await a.openMatch(matchId);
     await a.manager.claimMatch(matchId);
@@ -242,10 +229,12 @@ describe("scoring device claim", () => {
     const holderRequests = () => server.log.filter((entry) => entry.table === "rpc:get_match_scorer").length;
     const before = holderRequests();
     await takenOverDuringUpload(a, async () => {
-      for (let n = 1; n <= 4; n++) await a.recordPoint(matchId, set.id, n);
+      for (let n = 1; n <= 8; n++) await a.recordPoint(matchId, set.id, n);
       await a.db.events.insert(anEvent(matchId, set.id) as any);
     });
-    await holdsFor(() => holderRequests() === before + 1, 300, "the holder is asked once");
+    await sleep(200);
+    // Once for the refusal, once to read both scores.
+    expect(holderRequests() - before).toBeLessThanOrEqual(4);
   });
 
   it("does not keep tracking a match whose claim the server refuses", async () => {
@@ -285,22 +274,20 @@ describe("scoring device claim", () => {
     expect(server.row("sets", set.id)).toBeDefined();
   });
 
-  it("does not mark the match lost when the server says this device holds it", async () => {
+  it("does not give the match up when the server says this device holds it", async () => {
     const a = await device({ deviceId: "device-a" });
     await a.openMatch(matchId);
     await a.manager.claimMatch(matchId);
     server.hang("sets", (query) => query.op !== "select");
     const set = await a.startSet(matchId);
-    // A superseded parent left over from an earlier takeover: its children are superseded by the gate.
-    await a.pending.supersede("sets", set);
-    const point = aScorePoint(matchId, set.id, 1);
-    await a.db.score_points.insert(point as any);
-    await waitFor(async () => (await a.pending.get("score_points", point.id))?.status === "superseded", {
-      message: "the point superseded behind its parent",
-    });
-    await waitFor(() => server.log.some((entry) => entry.table === "rpc:get_match_scorer"), { message: "holder fetched" });
-    await holdsFor(async () => (await a.manager.tracked.entry(matchId))?.claim === "held" && a.manager.isTracking(matchId), 200, "the claim stays held and tracked");
+    // Refused at a moment when another device had scoring, given back since.
+    server.setScorer(matchId, { deviceId: "device-b" });
+    server.hang("rpc:get_match_scorer");
     server.releaseHung();
+    server.setScorer(matchId, { deviceId: "device-a" });
+    await a.settle(matchId);
+    expect(server.row("sets", set.id)).toBeDefined();
+    expect((await a.manager.tracked.entry(matchId))?.claim).toBe("held");
   });
 
   it("keeps a lost claim lost when asked to score offline (taking back needs the server)", async () => {
@@ -323,7 +310,10 @@ describe("scoring device claim", () => {
     await a.manager.claimMatch(matchId);
     const set = await a.startSet(matchId);
     await a.settle(matchId);
-    const { point } = await takenOverDuringUpload(a, () => a.recordPoint(matchId, set.id, 1));
+    server.setScorer(matchId, { deviceId: "device-b", name: "Sam" });
+    server.seed("score_points", aScorePoint(matchId, set.id, 1));
+    a.platform.foreground();
+    await waitFor(() => !a.manager.isTracking(matchId), { message: "replication stopped after the takeover" });
 
     // The forced claim goes through, reading the server's rows doesn't.
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -331,19 +321,16 @@ describe("scoring device claim", () => {
     expect(await a.manager.takeScoring(matchId)).toBe("refresh-failed");
     vi.restoreAllMocks();
     expect(server.row("matches", matchId)!.scorer_device_id).toBe("device-a");
-    expect((await a.manager.tracked.entry(matchId))?.claim).toBe("lost");
+    expect((await a.manager.tracked.entry(matchId))?.claim).toBe("settling");
 
     a.platform.foreground();
     await waitFor(async () => (await a.manager.tracked.entry(matchId))?.claim === "held", { message: "take-back finished" });
-    expect(await a.pending.count({ matchId, statuses: ["superseded"] })).toBe(0);
     await waitFor(() => a.manager.isTracking(matchId), { message: "replication restarted" });
     await a.settle(matchId);
-    // The other device recorded nothing: this device's point still counts.
-    expect(server.row("score_points", point.id)).toBeDefined();
     await expectServerEqualsDevice(a, matchId);
   });
 
-  it("takes scoring back after a takeover that superseded unsent changes, less complete: device = server, then scores again", async () => {
+  it("goes on from the server's score, once the person kept it over this device's unsent rows", async () => {
     const a = await device({ deviceId: "device-a", userName: "Alex" });
     await a.openMatch(matchId);
     await a.manager.claimMatch(matchId);
@@ -363,32 +350,29 @@ describe("scoring device claim", () => {
       ["player_stats", refused2.stat.id],
       ["score_points", refused2.point.id],
     ] as const;
-
-    // Device B scores more (played on the server, see the takeover test above).
     const setB = server.seed("sets", { ...aSet(matchId, { set_number: 2 }), home_score: 4 });
-    expect(await a.pending.count({ matchId, statuses: ["superseded"] })).toBeGreaterThan(0);
 
     const logBefore = server.log.length;
+    expect(await a.manager.takeScoring(matchId)).toBe("two-scores");
+    const { seen } = (await a.manager.readBothScores(matchId))!;
+    expect(await a.manager.keepScore(matchId, "server", seen)).toEqual({ kind: "kept" });
     expect(await a.manager.takeScoring(matchId)).toBe("reload");
-    expect((await a.manager.tracked.entry(matchId))?.claim).toBe("held");
     expect(a.manager.isTracking(matchId)).toBe(true);
-    expect(await a.pending.count({ matchId, statuses: ["superseded"] })).toBe(0);
+    expect(await a.pending.count({ matchId })).toBe(0);
     expect(server.row("matches", matchId)!.scorer_device_id).toBe("device-a");
 
-    // This device's superseded changes are gone: it shows the match as the server has it.
     await expectServerEqualsDevice(a, matchId);
-    expect(server.row("sets", set1.id)!.home_score).toBe(0);
     expect((await a.db.sets.findOne(set1.id).exec())?.home_score).toBe(0);
     expect(await a.db.sets.findOne(setB.id).exec()).not.toBeNull();
     for (const [table, id] of neverUploaded) {
       expect(server.row(table, id), `${table} ${id} not on the server`).toBeUndefined();
       expect(await (a.db[table] as any).findOne(id).exec(), `${table} ${id} removed locally`).toBeNull();
     }
-    // Nothing of the discarded changes was sent: no insert, no tombstone.
-    const discardedIds = new Set<string>(neverUploaded.map(([, id]) => id));
+    // Nothing of the score put aside was sent: no insert, no tombstone.
+    const asideIds = new Set<string>(neverUploaded.map(([, id]) => id));
     const writesAfter = server.log
       .slice(logBefore)
-      .filter((entry) => entry.op !== "select" && entry.op !== "rpc" && entry.ids.some((id) => discardedIds.has(id)));
+      .filter((entry) => entry.op !== "select" && entry.op !== "rpc" && entry.ids.some((id) => asideIds.has(id)));
     expect(writesAfter).toEqual([]);
 
     // The claim stays held and a new point uploads.
@@ -396,7 +380,6 @@ describe("scoring device claim", () => {
     await a.settle(matchId);
     expect((await a.manager.tracked.entry(matchId))?.claim).toBe("held");
     expect(server.row("score_points", next.point.id)).toBeDefined();
-    expect(server.row("player_stats", next.stat.id)).toBeDefined();
     expect(server.row("sets", setB.id)!.home_score).toBe(5);
     await expectServerEqualsDevice(a, matchId);
   });

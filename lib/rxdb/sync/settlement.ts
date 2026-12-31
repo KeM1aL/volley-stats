@@ -5,15 +5,7 @@ import type { LocalDatabase } from "../collections";
 import { storedRows } from "../stored-rows";
 import { docsEqual } from "./conflict-handler";
 import { toLocalRow } from "./helper";
-import {
-  changedElsewhere,
-  completeness,
-  goesFurther,
-  isLooseEvent,
-  recordRows,
-  type Completeness,
-  type MatchRecord,
-} from "./match-record";
+import { eachTable, isLooseEvent, recordRows, type MatchRecord } from "./match-record";
 import { matchReplicationIdentifier } from "./match-sync";
 import { pendingId, type PendingChange, type PendingChanges } from "./pending-changes";
 import { readAssumedStates, toDocState, writeAssumedStates } from "./replication-meta";
@@ -22,9 +14,9 @@ import { isoToMicros } from "./timestamps";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
 
 /**
- * Settling a match: this device and the server may each have a record of it, and one of them is kept whole. This file
- * reads both, says which one is kept, and brings the match here in line with the server once it has the kept one.
- * SyncManager runs it; replace-record.ts sends this device's.
+ * This device and the server may each have a score of the match. This file reads both, tells whether there is something
+ * to choose, and brings the match here in line with the server. A person chooses (SyncManager.keepScore);
+ * replace-record.ts sends this device's score.
  */
 
 /** Rows per request when reading the server's record. */
@@ -36,9 +28,8 @@ const matchField = (table: MatchCollectionName) => (table === "matches" ? "id" :
 
 const byId = <T extends { id: string }>(rows: T[]): Map<string, T> => new Map(rows.map((row) => [row.id, row]));
 
-/** A record made table by table. */
-async function eachTable(rowsOf: (table: MatchCollectionName) => WithDeleted<any>[] | Promise<WithDeleted<any>[]>): Promise<MatchRecord> {
-  const tables = await Promise.all(MATCH_COLLECTIONS.map(async (table) => [table, await rowsOf(table)] as const));
+async function readTables(read: (table: MatchCollectionName) => Promise<WithDeleted<any>[]>): Promise<MatchRecord> {
+  const tables = await Promise.all(MATCH_COLLECTIONS.map(async (table) => [table, await read(table)] as const));
   return Object.fromEntries(tables) as MatchRecord;
 }
 
@@ -49,6 +40,8 @@ export interface ServerRecord {
   rows: MatchRecord;
   /** What tells the server which match was read (`seenOf`); null when a row came without a time it was written. */
   seen: string | null;
+  /** The same without the match row, which a claim changes. */
+  version: string;
   rules: ScoringRules | null;
 }
 
@@ -66,7 +59,7 @@ export async function readServerRecord(
 ): Promise<ServerRecord> {
   for (let read = 0; read < READS; read++) {
     const holder = (read === 0 && asked) || (await getMatchScorer(client, matchId, deviceId));
-    const raw = await eachTable((table) => readServerTable(client, deviceId, table, matchId));
+    const raw = await readTables((table) => readServerTable(client, deviceId, table, matchId));
     const lastChange = isoToMicros(holder.lastActivityAt) ?? 0;
     const changedSince = MATCH_COLLECTIONS.some((table) =>
       raw[table].some((row) => (isoToMicros(row._modified) ?? 0) > lastChange)
@@ -74,8 +67,8 @@ export async function readServerRecord(
     if (changedSince) continue;
     const formatId = raw.matches[0]?.match_format_id;
     const rules = formatId ? await db.match_formats.findOne(formatId).exec() : null;
-    const rows = await eachTable((table) => raw[table].map((row) => toLocalRow(db[table] as unknown as RxCollection<any>, row)));
-    return { holder, rows, seen: await seenOf(raw), rules };
+    const rows = eachTable((table) => raw[table].map((row) => toLocalRow(db[table] as unknown as RxCollection<any>, row)));
+    return { holder, rows, seen: await seenOf(raw), version: (await seenOf({ ...raw, matches: [] })) ?? "", rules };
   }
   throw new Error("the match keeps changing on the server");
 }
@@ -115,16 +108,16 @@ async function readServerTable(
   }
 }
 
-/** This device's record: every row of the match, removed ones included, and which of them the server doesn't have. */
+/** This device's score: every row of the match, removed ones included, and which of them the server doesn't have. */
 export interface LocalRecord {
   rows: MatchRecord;
-  /** Without the comments outside the sets: those are kept from both sides, whichever record is. */
+  /** Without the events outside the sets: those are kept from both sides, whichever score is. */
   entries: RxDocumentData<PendingChange>[];
 }
 
 export async function readLocalRecord(db: LocalDatabase, pending: PendingChanges, matchId: string): Promise<LocalRecord> {
   // The rows before their entries: another tab that takes the server's record removes the entries first.
-  const rows = await eachTable(async (table) => {
+  const rows = await readTables(async (table) => {
     const collection = db[table] as unknown as RxCollection<any>;
     const [live, removed] = await Promise.all([
       storedRows(collection, { [matchField(table)]: matchId }),
@@ -137,64 +130,76 @@ export async function readLocalRecord(db: LocalDatabase, pending: PendingChanges
   return { rows, entries: entries.filter((entry) => entry.table_name !== "events" || !loose.has(entry.doc_id)) };
 }
 
-export interface Comparison {
-  /** Another device recorded something in the match that this one doesn't have. */
-  changedElsewhere: boolean;
-  /** This device's record goes further than the server's, strictly. */
-  goesFurther: boolean;
-  /** The record on this device is kept: all of it, or its unsent changes when nobody else recorded anything. */
-  keepsHere: boolean;
-  /** How far each record goes. */
-  here: Completeness;
-  server: Completeness;
+/** Whether something of the match is unsent here, whatever became of it. The events outside the sets go on their own. */
+export async function hasUnsent(db: LocalDatabase, pending: PendingChanges, matchId: string): Promise<boolean> {
+  const entries = await pending.ofMatch(matchId);
+  if (entries.some((entry) => entry.table_name !== "events")) return true;
+  const events = await db.events.storageInstance.findDocumentsById(entries.map((entry) => entry.doc_id), true);
+  const loose = new Set(events.filter((row) => isLooseEvent("events", row)).map((row) => row.id));
+  return entries.some((entry) => !loose.has(entry.doc_id));
 }
 
-/**
- * Which record is kept. This device's only matters while something of it is unsent; and unless another device recorded
- * something too, there is nothing to choose: the unsent changes simply upload.
- */
-export async function compareRecords(
-  db: LocalDatabase,
-  matchId: string,
-  server: ServerRecord,
-  { rows, entries }: LocalRecord
-): Promise<Comparison> {
-  const known = await knownDeletedRows(db, matchId, server.rows, rows);
-  const changed = changedElsewhere(server.rows, rows, known);
-  const theirs = completeness(server.rows, rows, server.rules);
-  const ours = completeness(rows, server.rows, server.rules);
-  const further = goesFurther(ours, theirs);
-  // What a takeover had put aside only comes back as a whole record, and one without a set is none.
-  const nothingLeft = entries.some((entry) => entry.status === "superseded") && recordRows(rows).sets.length === 0;
-  return {
-    changedElsewhere: changed,
-    goesFurther: further,
-    keepsHere: entries.length > 0 && (!changed || further) && !nothingLeft,
-    here: ours,
-    server: theirs,
-  };
-}
-
-/** The rows live on this device and deleted on the server that this device knew were deleted there. */
-async function knownDeletedRows(
-  db: LocalDatabase,
-  matchId: string,
-  server: MatchRecord,
-  here: MatchRecord
-): Promise<Set<string>> {
-  const known = new Set<string>();
+/** Names the two scores as they are shown: every row and its version, but not the match row, which a claim changes. */
+export function shownScores(server: ServerRecord, { rows, entries }: LocalRecord): Promise<string> {
+  const lines = entries.map((entry) => `unsent/${entry.id}/${entry.doc_updated_at}`);
   for (const table of MATCH_COLLECTIONS) {
-    const live = new Set(here[table].filter((row) => !row._deleted).map((row) => row.id));
-    const ids = server[table].filter((row) => row._deleted && live.has(row.id)).map((row) => row.id as string);
-    const collection = db[table] as unknown as RxCollection<any>;
-    const assumed = await readAssumedStates(db, collection, matchReplicationIdentifier(table, matchId), ids);
-    for (const [id, state] of assumed) if (state._deleted) known.add(id);
+    if (table === "matches") continue;
+    for (const row of rows[table]) if (!isLooseEvent(table, row)) lines.push(`${table}/${row.id}/${row._rev}`);
   }
-  return known;
+  return nativeSha256([server.version, ...lines.sort()].join("\n"));
+}
+
+/** Whether the server has this row as it is here, or removed like here. */
+function isOnServer(table: MatchCollectionName, mine: WithDeleted<any>, theirs: WithDeleted<any> | undefined): boolean {
+  if (!theirs) return false;
+  if (table === "matches") return mergedMatch(theirs, mine, true) === theirs;
+  return docsEqual(mine, theirs) || (!!mine._deleted && !!theirs._deleted);
 }
 
 /**
- * The match row holds more than the score: its status and its set totals follow the record that is kept, the rest
+ * The unsent rows of this device that the server really lacks. One it has just the same was sent, and its answer was
+ * lost; one whose write never landed is nothing.
+ */
+export function unsentWork(server: MatchRecord, { rows, entries }: LocalRecord): PendingChange[] {
+  return entries.filter((entry) => {
+    const mine = rows[entry.table_name].find((row) => row.id === entry.doc_id);
+    const theirs = server[entry.table_name].find((row) => row.id === entry.doc_id);
+    return !!mine && !isOnServer(entry.table_name, mine, theirs);
+  });
+}
+
+/**
+ * Whether these rows of the server hold the work of another device: a live one this device never had, or that it removed
+ * and has nothing left to send about (it was recorded again since).
+ */
+export function hasOthersWork(server: Omit<MatchRecord, "matches">, { rows, entries }: LocalRecord): boolean {
+  const unsent = new Set(entries.map((entry) => entry.id));
+  return (["sets", "player_stats", "score_points", "events"] as const).some((table) => {
+    const here = byId(rows[table]);
+    return server[table].some((row) => {
+      if (row._deleted || isLooseEvent(table, row)) return false;
+      const mine = here.get(row.id);
+      return !mine || (!!mine._deleted && !unsent.has(pendingId(table, row.id)));
+    });
+  });
+}
+
+/**
+ * Whether the server, which names this device, has this device's score and nothing else: it took it, and the answer was
+ * lost. What it lacks of it is still to be sent.
+ */
+export function isAnswerLost(server: MatchRecord, local: LocalRecord): boolean {
+  const unsent = new Set(local.entries.map((entry) => entry.id));
+  const record = recordRows(local.rows);
+  const allThere = (["sets", "player_stats", "score_points", "events"] as const).every((table) => {
+    const theirs = byId(server[table]);
+    return record[table].every((row) => unsent.has(pendingId(table, row.id)) || theirs.get(row.id)?._deleted === false);
+  });
+  return allThere && !hasOthersWork(server, local);
+}
+
+/**
+ * The match row holds more than the score: its status and its set totals follow the score that is kept, the rest
  * (date, place, ...) is the server's, with the players added late here.
  */
 export function mergedMatch(theirs: WithDeleted<any>, mine: WithDeleted<any>, hasEntry: boolean): WithDeleted<any> {
@@ -212,66 +217,46 @@ export function mergedMatch(theirs: WithDeleted<any>, mine: WithDeleted<any>, ha
   return docsEqual(merged, theirs) ? theirs : { ...merged, updated_at: new Date().toISOString() };
 }
 
-/** Whether the server's match row has something this device's lacks (its date or place edited on the website, ...). */
-export function mergesServerMatch(server: MatchRecord, { rows, entries }: LocalRecord): boolean {
-  const [theirs] = server.matches;
-  const [mine] = rows.matches;
-  if (!theirs || !mine) return !!theirs;
-  const merged = mergedMatch(theirs, mine, entries.some((entry) => entry.table_name === "matches"));
-  return !docsEqual({ ...merged, updated_at: null }, { ...toDocState(mine as RxDocumentData<any>), updated_at: null });
-}
-
 /**
- * Brings the match row here up to the server's, keeping what this device has unsent of it. The match's replications
- * must be stopped. Returns whether the row changed.
+ * The server has this device's score, as it was just read: the rows that are the same there are not unsent any more, and
+ * the replication, which must be stopped, sends the others, as edits of the server's version when it has one. No row of
+ * the match changes.
  */
-export async function mergeMatchRow(
-  db: LocalDatabase,
-  pending: PendingChanges,
-  matchId: string,
-  server: MatchRecord
-): Promise<boolean> {
-  const [theirs] = server.matches;
-  if (!theirs) return false;
+export async function markSent(db: LocalDatabase, pending: PendingChanges, matchId: string, server: MatchRecord): Promise<void> {
   const local = await readLocalRecord(db, pending, matchId);
-  const [mine] = local.rows.matches;
-  const entries = local.entries.filter((entry) => entry.table_name === "matches");
-  const row = mine ? mergedMatch(theirs, mine, entries.length > 0) : theirs;
-  if (docsEqual(row, theirs)) await pending.removeUnchanged(entries);
-  else await pending.markPending("matches", row as any);
-  const rewritten = mergesServerMatch(server, local);
-  if (!docsEqual(row, mine)) await writeRows(db, "matches", [{ previous: mine as RxDocumentData<any> | undefined, row }]);
-  await writeAssumedStates(db, db.matches, matchReplicationIdentifier("matches", matchId), [theirs]);
-  return rewritten;
-}
-
-/**
- * The server has taken `sent`, this device's record, and was read since: its rows are not unsent any more, and the
- * replication knows it. What was recorded since then is left to the replication, as an edit of what was sent. The
- * match's replications must be stopped. Returns whether the match here changed.
- */
-export async function recordUploaded(
-  db: LocalDatabase,
-  pending: PendingChanges,
-  matchId: string,
-  server: MatchRecord,
-  sent: LocalRecord
-): Promise<boolean> {
+  const statuses = new Map(local.entries.map((entry) => [entry.id, entry.status]));
   const versions = new Map<string, string>();
-  const record = recordRows(sent.rows);
+  const lacking: string[] = [];
   for (const table of MATCH_COLLECTIONS) {
-    if (table === "matches") continue;
-    const inRecord = new Set(record[table].map((row) => row.id));
+    const collection = db[table] as unknown as RxCollection<any>;
+    const identifier = matchReplicationIdentifier(table, matchId);
     const onServer = byId(server[table]);
-    const rows = sent.rows[table].filter((row) => !isLooseEvent(table, row));
-    for (const row of rows) versions.set(pendingId(table, row.id), row.updated_at);
-    // The rows that are not in the record (removed here, or left of a removed set) are known as they are: they never
-    // upload, and the server's version of those it has comes with the next pull.
-    const states = rows.map((row) => (inRecord.has(row.id) && onServer.get(row.id)) || toDocState(row as RxDocumentData<any>));
-    await writeAssumedStates(db, db[table] as unknown as RxCollection<any>, matchReplicationIdentifier(table, matchId), states);
+    const states: WithDeleted<any>[] = [];
+    const toSend: RxDocumentData<any>[] = [];
+    for (const row of local.rows[table] as RxDocumentData<any>[]) {
+      const theirs = onServer.get(row.id);
+      const status = statuses.get(pendingId(table, row.id));
+      if (isLooseEvent(table, row)) continue;
+      const sent = isOnServer(table, row, theirs);
+      // A row the server refused, and doesn't have, keeps its reason: only the person sends it again.
+      if (!sent && (status === "pending" || (status && theirs))) toSend.push(row);
+      // A row changed there and not here comes with the next pull; the match row is merged by its conflict handler.
+      if (!theirs || (!sent && (!status || table === "matches"))) continue;
+      states.push(sent ? toDocState(row) : theirs);
+      versions.set(pendingId(table, row.id), sent ? row.updated_at : "");
+    }
+    // Counted as sent by an older version, though the server never had it: it would never be sent again.
+    const absent = toSend.filter((row) => !onServer.has(row.id)).map((row) => row.id);
+    for (const [id, state] of await readAssumedStates(db, collection, identifier, absent)) {
+      states.push({ ...state, _deleted: !state._deleted });
+      lacking.push(pendingId(table, id));
+    }
+    await writeAssumedStates(db, collection, identifier, states);
+    // A new revision of the same row, so that the replication looks at it whatever it had already gone through.
+    if (toSend.length > 0) await writeRows(db, table, toSend.map((row) => ({ previous: row, row })));
   }
+  await pending.markNeverUploaded(lacking);
   await pending.uploadedTogether(versions);
-  return mergeMatchRow(db, pending, matchId, server);
 }
 
 /**
@@ -293,7 +278,7 @@ interface RowChange {
   row: WithDeleted<any>;
 }
 
-/** What replaces this device's match by the server's: what was never uploaded is removed here, and nothing is sent. */
+/** What makes the match here the server's: what was never uploaded is removed here, and nothing is sent. */
 export function changesToServerRecord(
   server: MatchRecord,
   { rows, entries }: LocalRecord
@@ -307,6 +292,7 @@ export function changesToServerRecord(
     const theirs = server[table]
       .filter((row) => {
         const mine = here.get(row.id);
+        if (mine && isLooseEvent(table, row)) return false;
         return hasEntry(row.id) || (mine ? !docsEqual(mine, row) : !row._deleted);
       })
       .map((row) => ({ previous: here.get(row.id), row }));
@@ -319,8 +305,8 @@ export function changesToServerRecord(
 }
 
 /**
- * Writes these changes. The entries first: interrupted there or later, nothing is unsent any more, so the match is
- * settled again with the same choice. The match's replications must be stopped. Throws when a row was written meanwhile.
+ * Writes these changes. The entries first: interrupted there or later, nothing is unsent any more, so the next attempt
+ * finishes the same thing. The match's replications must be stopped. Throws when a row was written meanwhile.
  */
 export async function takeServerRecord(
   db: LocalDatabase,

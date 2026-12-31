@@ -5,6 +5,7 @@ import { WriteRefusedError, type ClassifiedError } from "./errors";
 import { isoToMicros } from "./timestamps";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
 
+/** `superseded` is only left by older versions of the app: such an entry becomes pending again when the app starts. */
 export type PendingStatus = "pending" | "rejected" | "superseded";
 
 /** One row changed on this device that the server doesn't have yet (or refused). */
@@ -78,7 +79,7 @@ export interface ParentRef {
 export type ParentStatus =
   | { kind: "none" }
   | { kind: "pending"; refs: ParentRef[] }
-  | { kind: "rejected" | "superseded"; ref: ParentRef };
+  | { kind: "rejected"; ref: ParentRef };
 
 /** A pending entry this old whose version never reached the local row comes from a write that failed. */
 export const SETTLE_GRACE_MS = 30_000;
@@ -129,7 +130,7 @@ export class PendingChanges {
   /**
    * Called by the collection hooks before a row is written on this device: marks it pending, or throws
    * WriteRefusedError when this device may not write the match, which cancels the write. Checked again once marked:
-   * a loss of scoring supersedes the entries it finds, so it either sees this one or is seen here.
+   * a loss of scoring looks for entries after it is noted, so it either sees this one or is seen here.
    */
   async beforeWrite(table: MatchCollectionName, doc: PendingDoc, opts: { insert: boolean } = { insert: false }): Promise<void> {
     const matchId = matchIdOf(table, doc);
@@ -140,7 +141,7 @@ export class PendingChanges {
     throw new WriteRefusedError("scoring-moved");
   }
 
-  /** Puts the entry of a write that didn't happen back as it was; superseded meanwhile, it stays superseded. */
+  /** Puts the entry of a write that didn't happen back as it was. */
   private async unmark(table: MatchCollectionName, docId: string, previous: PendingChange | null): Promise<void> {
     const entry = await this.collection.findOne(pendingId(table, docId)).exec();
     if (!previous) {
@@ -150,7 +151,9 @@ export class PendingChanges {
     const { status, error_code, error_params, attempts, is_insert, doc_updated_at } = previous;
     await entry?.incrementalModify((data) => ({
       ...data,
-      ...(data.status === "superseded" ? {} : { status, error_code, error_params }),
+      status,
+      error_code,
+      error_params,
       attempts,
       is_insert,
       doc_updated_at,
@@ -164,7 +167,6 @@ export class PendingChanges {
     opts: { insert: boolean } = { insert: false }
   ): Promise<PendingChange | null> {
     const existing = await this.get(table, doc.id);
-    if (existing?.status === "superseded") return existing;
     await this.write(table, doc, {
       status: "pending",
       attempts: 0,
@@ -231,38 +233,26 @@ export class PendingChanges {
     });
   }
 
-  async supersede(table: MatchCollectionName, doc: PendingDoc): Promise<void> {
-    await this.write(table, doc, { status: "superseded", error_code: "scorer_mismatch", error_params: null });
+  /**
+   * What older versions of the app put aside when another device took scoring is unsent work like any other. Returns
+   * whether there was some.
+   */
+  async reviveSuperseded(matchId: string): Promise<boolean> {
+    const docs = await this.collection.find({ selector: toSelector({ matchId, statuses: ["superseded"] }) }).exec();
+    const patch = { status: "pending" as const, attempts: 0, error_code: null, error_params: null, updated_at: this.now() };
+    await Promise.all(docs.map((doc) => doc.incrementalPatch(patch)));
+    return docs.length > 0;
   }
 
-  /** Another device took over the match: nothing unsent from this device will upload. */
-  supersedeMatch(matchId: string): Promise<void> {
-    return this.restate(matchId, ["pending", "rejected"], { status: "superseded", error_code: "scorer_mismatch", error_params: null });
-  }
-
-  /** This device's record is the one that is kept: what a takeover had put aside is unsent again. */
-  reviveMatch(matchId: string): Promise<void> {
-    return this.restate(matchId, ["superseded"], { status: "pending", attempts: 0, error_code: null, error_params: null });
-  }
-
-  /** The server refused the whole record of this device: it waits here, with the reason, for the person's retry. */
-  rejectMatch(matchId: string, error: ClassifiedError): Promise<void> {
-    return this.restate(matchId, ["pending", "superseded"], {
-      status: "rejected",
-      error_code: error.code,
-      error_params: error.params ?? null,
-    });
-  }
-
-  private async restate(matchId: string, from: PendingStatus[], patch: Partial<PendingChange>): Promise<void> {
-    const docs = await this.collection.find({ selector: toSelector({ matchId, statuses: from }) }).exec();
-    await Promise.all(docs.map((doc) => doc.incrementalPatch({ ...patch, updated_at: this.now() })));
+  /** The server doesn't have the rows of these entries: they are inserted when they are sent. */
+  async markNeverUploaded(ids: string[]): Promise<void> {
+    const docs = await this.collection.findByIds(ids).exec();
+    await Promise.all([...docs.values()].map((doc) => doc.incrementalPatch({ never_uploaded: true })));
   }
 
   /** Counts a failure that connectivity can't explain; returns the attempts so far. */
   async recordAttempt(table: MatchCollectionName, doc: PendingDoc): Promise<number> {
     const existing = await this.get(table, doc.id);
-    if (existing?.status === "superseded") return existing.attempts;
     const attempts = (existing?.attempts ?? 0) + 1;
     await this.write(table, doc, { status: existing?.status === "rejected" ? "rejected" : "pending", attempts });
     return attempts;
@@ -279,9 +269,7 @@ export class PendingChanges {
 
   /**
    * Whether these parents block a child row. Only rows the server doesn't have
-   * yet block: an unsent insert, or a rejected or superseded insert. A pending, rejected or
-   * superseded update of an uploaded parent doesn't (when the match's claim is lost, the claim
-   * check supersedes every row of the match anyway).
+   * yet block: an unsent or a rejected insert. A pending or rejected update of an uploaded parent doesn't.
    */
   async parentStatus(refs: ParentRef[]): Promise<ParentStatus> {
     if (refs.length === 0) return { kind: "none" };
@@ -289,8 +277,6 @@ export class PendingChanges {
     const entries = [...found.values()].map((doc) => doc.toJSON() as PendingChange);
     const toRef = (entry: PendingChange): ParentRef => ({ table: entry.table_name, docId: entry.doc_id });
     const notOnServer = (entry: PendingChange) => entry.is_insert || entry.never_uploaded;
-    const superseded = entries.find((entry) => entry.status === "superseded" && notOnServer(entry));
-    if (superseded) return { kind: "superseded", ref: toRef(superseded) };
     const rejected = entries.find((entry) => entry.status === "rejected" && notOnServer(entry));
     if (rejected) return { kind: "rejected", ref: toRef(rejected) };
     const inserts = entries.filter((entry) => entry.status === "pending" && entry.is_insert);
@@ -469,12 +455,10 @@ export class PendingChanges {
   private async write(table: MatchCollectionName, doc: PendingDoc, patch: Partial<PendingChange>): Promise<void> {
     const id = pendingId(table, doc.id);
     const now = this.now();
-    // A superseded entry stays superseded: a push that was in flight when the match was lost
-    // must not turn it back into pending or rejected (its replication is stopped, nothing would clear it).
     // An entry removed since it was read (its row was just uploaded) is made anew: patched, it would stay removed.
     const apply = (data: WithDeleted<PendingChange>): WithDeleted<PendingChange> => {
       if (data._deleted) return { ...newEntry(table, doc, now, patch), _deleted: false };
-      return data.status === "superseded" && patch.status !== "superseded" ? data : { ...data, ...patch, updated_at: now };
+      return { ...data, ...patch, updated_at: now };
     };
     const existing = await this.collection.findOne(id).exec();
     if (existing) {

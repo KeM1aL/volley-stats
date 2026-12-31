@@ -71,6 +71,12 @@ export function addDocEqualityToQuery<RxDocType>(
     return query;
 }
 
+/** The local schema refuses null in this field: an old row without it has null on the server, and is stored without it. */
+const refusesNull = (property: unknown): boolean => {
+  const type = (property as { type?: string | readonly string[] } | undefined)?.type;
+  return type !== undefined && !(typeof type === "string" ? type === "null" : type.includes("null"));
+};
+
 /**
  * Keeps only the fields the local RxDB schema defines (plus `_deleted`).
  * RxDB rejects documents with unknown fields, so a column added on the server
@@ -83,6 +89,7 @@ export function pickSchemaFields<T extends Record<string, unknown>>(
 ): Partial<T> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(row)) {
+    if (row[key] === null && refusesNull(schemaProperties[key])) continue;
     if (key === "_deleted" || Object.hasOwn(schemaProperties, key)) out[key] = row[key];
   }
   return out as Partial<T>;

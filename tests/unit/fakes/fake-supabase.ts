@@ -301,6 +301,10 @@ export class FakeSupabaseServer {
   get hungCount(): number {
     return this.hungRequests.length;
   }
+  /** Lets only the request that has waited longest through. */
+  releaseOldest(): void {
+    this.hungRequests.shift()?.();
+  }
   /** Stops hanging and lets the hung requests through. */
   releaseHung(): void {
     this.hung.clear();

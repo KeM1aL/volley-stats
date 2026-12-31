@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { filter, firstValueFrom } from "rxjs";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
-import { mayTakeOverByItself, TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
+import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
 import { createTestDb } from "../helpers/test-db";
-
-const REPLACING = { claimedAt: "2026-12-01T10:00:00.000Z", over: { won: false, rallies: 3 } };
 
 describe("tracked matches", () => {
   let db: LocalDatabase;
@@ -37,36 +35,6 @@ describe("tracked matches", () => {
     expect(await tracked.entry("m1")).toMatchObject({ userId: "user-2", claim: null });
   });
 
-  it("lets a device take scoring by itself three times over one record, and again over one that goes further", async () => {
-    const record = { won: false, rallies: 10 };
-    const may = async (over: { won: boolean; rallies: number }, from = "later") =>
-      mayTakeOverByItself((await tracked.entry("m1"))!, over, from);
-    await tracked.track("m1", "user-1");
-    for (let times = 0; times < 3; times++) {
-      expect(await may(record)).toBe(true);
-      await tracked.takingOver("m1", record, `claim ${times}`);
-      // The same claim is still there: the request never got through, and is the same one sent again.
-      expect(await may(record, `claim ${times}`)).toBe(true);
-      await tracked.takingOver("m1", record, `claim ${times}`);
-      expect((await tracked.entry("m1"))?.tookOver?.times).toBe(times + 1);
-    }
-    // Holding scoring, or losing it, doesn't start the count again; nor does a lesser record.
-    await tracked.setClaim("m1", "held");
-    await tracked.setClaim("m1", "lost");
-    expect(await may(record)).toBe(false);
-    expect(await may({ won: false, rallies: 9 })).toBe(false);
-    expect(await may({ won: false, rallies: 11 })).toBe(true);
-    expect(await may({ won: true, rallies: 5 })).toBe(true);
-  });
-
-  it("no longer says that a record replaces another one once the claim changes", async () => {
-    await tracked.track("m1", "user-1");
-    await tracked.replaceRecord("m1", REPLACING);
-    expect(await tracked.entry("m1")).toMatchObject({ claim: "pending-force", replacing: REPLACING });
-    await tracked.setClaim("m1", "held");
-    expect(await tracked.entry("m1")).not.toHaveProperty("replacing");
-  });
-
   it("says that another record replaced this one until scoring is held again", async () => {
     await tracked.track("m1", "user-1");
     await tracked.setClaim("m1", "held");
@@ -82,16 +50,26 @@ describe("tracked matches", () => {
     expect(await tracked.entry("m1"), "an answer that comes after scoring was taken back").not.toHaveProperty("replaced");
   });
 
-  it("says who else scores a match left to the person, until that is settled", async () => {
+  it("says who scored the other score until one is kept", async () => {
     const holder = { deviceId: "device-b", userId: null, name: "Sam", deviceLabel: "iPad", claimedAt: null, lastActivityAt: null };
     await tracked.track("m1", "user-1");
-    await tracked.leftToPerson("m1", holder);
+    await tracked.setClaim("m1", "two-scores", holder);
+    await tracked.recordedWithoutServer("m1", [null, "held"]);
+    expect(await tracked.entry("m1")).toMatchObject({ claim: "two-scores", lostTo: { name: "Sam" } });
+    await tracked.setClaim("m1", "held");
     expect((await tracked.entry("m1"))?.lostTo).toBeNull();
-    await tracked.setClaim("m1", "pending-force");
-    await tracked.leftToPerson("m1", holder);
-    expect(await tracked.entry("m1")).toMatchObject({ claim: "pending-force", lostTo: { name: "Sam" } });
-    await tracked.replaceRecord("m1", REPLACING);
-    expect((await tracked.entry("m1"))?.lostTo).toBeNull();
+  });
+
+  it("writes nothing, so wakes nobody, when nothing changes", async () => {
+    await tracked.track("m1", "user-1");
+    await tracked.setClaim("m1", "held");
+    let writes = -1;
+    const watching = tracked.get$().subscribe(() => (writes += 1));
+    await tracked.setClaim("m1", "held");
+    await tracked.remove("m2");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    watching.unsubscribe();
+    expect(writes).toBe(0);
   });
 
   it("removes a match only if what the caller saw of it still holds", async () => {

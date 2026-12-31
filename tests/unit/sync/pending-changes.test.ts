@@ -127,22 +127,16 @@ describe("pending changes", () => {
     expect(await pending.get("sets", set.id)).toMatchObject({ status: "pending", error_code: null, never_uploaded: true });
   });
 
-  it("supersedes every unsent entry of a match and ignores later edits", async () => {
-    const set = aSet(MATCH);
-    await db.sets.insert(set as any);
-    await pending.supersedeMatch(MATCH);
-    await db.sets.findOne(set.id).update({ $set: { home_score: 3 } });
-    expect((await pending.get("sets", set.id))?.status).toBe("superseded");
-  });
-
-  it("keeps a superseded entry superseded when a push that was in flight reports back", async () => {
-    const set = aSet(MATCH);
-    await db.sets.insert(set as any);
-    await pending.recordAttempt("sets", set);
-    await pending.supersedeMatch(MATCH);
-    expect(await pending.recordAttempt("sets", set)).toBe(1);
-    await pending.reject("sets", set, { kind: "permanent", code: "rls" }, { neverUploaded: true });
-    expect(await pending.get("sets", set.id)).toMatchObject({ status: "superseded", error_code: "scorer_mismatch", attempts: 1 });
+  it("makes what an older version put aside unsent work again, like any other", async () => {
+    const [first, second] = [1, 2].map((set_number) => aSet(MATCH, { set_number }));
+    for (const set of [first, second]) await db.sets.insert(set as any);
+    const doc = await pending.collection.findOne(`sets:${first.id}`).exec(true);
+    await doc.incrementalPatch({ status: "superseded", error_code: "scorer_mismatch", attempts: 3 });
+    expect(await pending.reviveSuperseded("another-match")).toBe(false);
+    expect(await pending.reviveSuperseded(MATCH)).toBe(true);
+    expect(await pending.get("sets", first.id)).toMatchObject({ status: "pending", error_code: null, attempts: 0, is_insert: true });
+    expect(await pending.reviveSuperseded(MATCH)).toBe(false);
+    expect(await pending.count({ matchId: MATCH, statuses: ["pending"] })).toBe(2);
   });
 
   it("clears the rows uploaded together, and knows the ones edited since are on the server", async () => {
@@ -156,18 +150,6 @@ describe("pending changes", () => {
     expect(await pending.get("sets", sent.id)).toBeNull();
     expect(await pending.get("sets", edited.id)).toMatchObject({ status: "pending", is_insert: false, never_uploaded: false });
     expect(await pending.get("sets", other.id)).toMatchObject({ status: "pending", is_insert: true });
-  });
-
-  it("rejects a whole match with one reason, and takes back what was put aside", async () => {
-    const [first, second] = [1, 2].map((set_number) => aSet(MATCH, { set_number }));
-    for (const set of [first, second]) await db.sets.insert(set as any);
-    await pending.supersedeMatch(MATCH);
-    await pending.reviveMatch(MATCH);
-    expect(await pending.get("sets", first.id)).toMatchObject({ status: "pending", error_code: null });
-    await pending.rejectMatch(MATCH, { kind: "permanent", code: "rls" });
-    for (const { id } of [first, second]) {
-      expect(await pending.get("sets", id)).toMatchObject({ status: "rejected", error_code: "rls", is_insert: true });
-    }
   });
 
   const LATER = "2999-01-01T00:00:00.000Z";
@@ -311,21 +293,6 @@ describe("pending changes", () => {
       await markEdit("sets", set.id);
       await pending.reject("sets", set, rls, { neverUploaded: true });
       expect(await pending.parentStatus([refSet(set.id)])).toEqual({ kind: "rejected", ref: refSet(set.id) });
-    });
-
-    it("blocks on a superseded unsent insert", async () => {
-      const set = aSet(MATCH);
-      await db.sets.insert(set as any);
-      await pending.supersedeMatch(MATCH);
-      expect(await pending.parentStatus([refSet(set.id)])).toEqual({ kind: "superseded", ref: refSet(set.id) });
-    });
-
-    it("does not block on a superseded update of an uploaded parent", async () => {
-      const set = aSet(MATCH);
-      await markEdit("sets", set.id);
-      await pending.supersedeMatch(MATCH);
-      expect((await pending.get("sets", set.id))?.status).toBe("superseded");
-      expect(await pending.parentStatus([refSet(set.id)])).toEqual({ kind: "none" });
     });
 
     it("reports the one parent that blocks when a child has two", async () => {
