@@ -62,6 +62,7 @@ import { CloseMatchDialog } from "@/components/matches/live/close-match-dialog";
 import { InterruptedMatchPanel } from "@/components/matches/live/interrupted-match-panel";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { isInterruptedMatch } from "@/lib/matches/interrupted";
+import { readAvailablePlayers, readMatchAndSets, readMatchState } from "@/lib/matches/local-match-state";
 import { resumeInterruptedMatch } from "@/lib/matches/resume-match";
 import { withLatePlayer } from "@/lib/matches/late-players";
 import { homeAndAwayTeams } from "@/lib/matches/match-teams";
@@ -248,6 +249,11 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     []
   );
 
+  const showPlayers = useCallback((players: TeamMember[]) => {
+    setTeamPlayers(players);
+    setTeamPlayerById(new Map(players.map((player) => [player.id, player])));
+  }, []);
+
   /**
    * Loads the match from the local database (after syncing it). Returns whether it worked.
    * On failure the page is left for the match list with a toast that says why, unless `leaveOnFailure`
@@ -314,23 +320,11 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       }
 
       setLoadingStep(1);
-      const [matchDoc, setDocs] = await Promise.all([
-        db.matches.findOne(matchId).exec(),
-        db.sets
-          .find({
-            selector: {
-              match_id: matchId,
-            },
-            sort: [{ set_number: "asc" }],
-          })
-          .exec(),
-      ]);
-
-      if (!matchDoc) {
+      const { match, sets } = await readMatchAndSets(db, matchId);
+      if (!match) {
         throw new LiveLoadError(missingMatchReason({ online, synced }));
       }
 
-      const match = matchDoc.toMutableJSON() as Match;
       // Right after sign-in the format and teams may still be downloading: wait for them (not offline).
       await db.syncManager.awaitReferenceRows(
         { match_formats: [match.match_format_id], teams: [match.home_team_id, match.away_team_id] },
@@ -366,97 +360,8 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       setOpponentTeam(teamId === home.id ? away : home);
 
       setLoadingStep(2);
-      const playerIds =
-        teamId === match.home_team_id
-          ? match.home_available_players
-          : match.away_available_players;
-      const availablePlayerDocs = await db.team_members
-        .findByIds(playerIds as string[])
-        .exec();
-      if (availablePlayerDocs) {
-        const teamPlayers = Array.from(availablePlayerDocs.values()).map(
-          (doc) => doc.toJSON()
-        );
-        setTeamPlayers(teamPlayers);
-        const playerById: Map<string, TeamMember> = new Map();
-        teamPlayers.forEach((player) => {
-          playerById.set(player.id, player);
-        });
-        setTeamPlayerById(playerById);
-      } else {
-        console.warn("No available players found for team:", teamId);
-      }
-
-      const sets = setDocs.map((doc) => doc.toMutableJSON());
-      const currentSet = sets[sets.length - 1];
-      let [points, stats, events] = await Promise.all([
-          db.score_points
-            .find({
-              selector: {
-                match_id: matchId
-              },
-              sort: [{ created_at: "asc" }],
-            })
-            .exec()
-            .then((docs) => docs.map((doc) => doc.toJSON())),
-          db.player_stats
-            .find({
-              selector: {
-                match_id: matchId
-              },
-              sort: [{ created_at: "asc" }],
-            })
-            .exec()
-            .then((docs) => docs.map((doc) => doc.toJSON())),
-            db.events
-            .find({
-              selector: {
-                match_id: matchId
-              },
-              sort: [{ created_at: "asc" }],
-            })
-            .exec()
-            .then((docs) => docs.map((doc) => doc.toJSON())),
-        ]);
-      let setPoints: ScorePoint[] = [];
-      let setStats: PlayerStat[] = [];
-      let setEvents: Event[] = [];
-      if(currentSet) {
-        setPoints = points.filter((point) => point.set_id === currentSet.id);
-        setStats = stats.filter((stat) => stat.set_id === currentSet.id);
-        setEvents = events.filter((event) => event.set_id === currentSet.id);
-
-        // Recalculate current set score from points (in case of late sync)
-        let setScore = setPoints.reduce((acc, point) => {
-          if(point.home_score > acc.home) {
-            acc.home = point.home_score;
-          }
-          if(point.away_score > acc.away) {
-            acc.away = point.away_score;
-          }
-          return acc;
-        }, { home: 0, away: 0 });
-        if(setScore.home > currentSet.home_score || setScore.away > currentSet.away_score) {
-          console.debug("Recalculating current set score from points:", setScore);
-          currentSet.home_score = setScore.home;
-          currentSet.away_score = setScore.away;
-        }
-      }
-
-      setMatchState({
-        match,
-        currentSet: currentSet || null,
-        setPoints,
-        points,
-        sets,
-        setStats,
-        stats,
-        events,
-        setEvents,
-        score: currentSet
-          ? { home: currentSet.home_score, away: currentSet.away_score }
-          : { home: 0, away: 0 },
-      });
+      showPlayers(await readAvailablePlayers(db, match, teamId));
+      setMatchState(await readMatchState(db, match, sets));
       return true;
     } catch (error) {
       console.error("Failed to load match data:", error);
@@ -477,7 +382,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     } finally {
       setIsLoading(false);
     }
-  }, [db, matchId, router, t, searchParams, ensureScorerClaim, matchApi]);
+  }, [db, matchId, router, t, searchParams, ensureScorerClaim, matchApi, showPlayers]);
 
   useEffect(() => {
     loadMatchData();
@@ -535,25 +440,30 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     return () => subscription.unsubscribe();
   }, [db, matchId]);
 
-  // Resuming an interrupted match. One attempt at a time; `resumeAfterPrompt`: the claim prompt on screen was opened
-  // by it, so answering yes goes on with it. Cancelling the prompt gives the attempt up: its late answers are dropped.
+  // Resuming an interrupted match, one step at a time. An attempt is given up by cancelling the claim prompt and by
+  // leaving the page: whatever it still waits for then changes nothing. `resumeOnPrompt`: the attempt that opened the
+  // claim prompt on screen, which goes on once it is answered yes.
   const [resuming, setResuming] = useState(false);
   const resumeRunning = useRef(false);
   const resumeAttempt = useRef(0);
-  const resumeAfterPrompt = useRef(false);
+  const resumeOnPrompt = useRef<(() => boolean) | null>(null);
+  useEffect(
+    () => () => {
+      resumeAttempt.current += 1;
+    },
+    []
+  );
 
   /**
-   * Scoring is on this device: puts the match back in progress. Not undoable: undoing would close it again.
-   * `justLoaded`: the match on screen was loaded again since the claim.
+   * Scoring is on this device: puts the match back in progress, and on screen as this device has it now. Not
+   * undoable: undoing would close it again. `isWanted`: whether the attempt still stands.
    */
-  const reopenMatch = async (justLoaded: boolean) => {
+  const reopenMatch = async (isWanted: () => boolean) => {
     if (!db) return;
-    if (await resumeInterruptedMatch(db, matchId)) {
-      setMatchState((state) => (state.match ? { ...state, match: { ...state.match, status: "live" } } : state));
-    } else if (!justLoaded) {
-      // Resumed or finished meanwhile: show the match as it is.
-      await refreshAfterClaim(true);
-    }
+    const state = await resumeInterruptedMatch(db, matchId, isWanted);
+    if (!state?.match) return;
+    if (managedTeam) showPlayers(await readAvailablePlayers(db, state.match, managedTeam.id));
+    setMatchState(state);
   };
 
   /** Runs one step of a resume, saying so if it fails. */
@@ -577,32 +487,40 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     if (!db || scoringBlocked || history.isBusy()) return;
     void runResume(async () => {
       const attempt = ++resumeAttempt.current;
+      const isWanted = () => resumeAttempt.current === attempt;
       const load = latestLoad.current;
       const outcome = await ensureScorerClaim(
         SERVER_CHECK_BUDGET_MS,
-        () => resumeAttempt.current === attempt && latestLoad.current === load,
+        () => isWanted() && latestLoad.current === load,
         (answer) => {
           // The server gave scoring while the offline prompt was waiting for an answer: no need for one any more.
-          if (answer.kind !== "claimed" || !resumeAfterPrompt.current) return;
-          resumeAfterPrompt.current = false;
-          void runResume(reopenRefreshed);
+          if (answer.kind !== "claimed" || !resumeOnPrompt.current) return;
+          resumeOnPrompt.current = null;
+          void runResume(() => reopenRefreshed(isWanted));
         }
       );
-      if (outcome === "prompted") resumeAfterPrompt.current = true;
-      if (outcome === "ours") await reopenMatch(false);
-      if (outcome === "acquired") await reopenRefreshed();
+      if (outcome === "prompted") resumeOnPrompt.current = isWanted;
+      if (outcome === "ours") await reopenMatch(isWanted);
+      if (outcome === "acquired") await reopenRefreshed(isWanted);
     });
   };
 
   /** Scoring just came to this device: the match may have changed on the server, so it is pulled again first. */
-  const reopenRefreshed = async () => {
-    if (await refreshAfterClaim()) await reopenMatch(true);
+  const reopenRefreshed = async (isWanted: () => boolean) => {
+    if (isWanted() && (await refreshAfterClaim())) await reopenMatch(isWanted);
+  };
+
+  /** The claim prompt was answered yes: goes on with the resume that opened it, if one did. */
+  const resumeAfterPrompt = async () => {
+    const isWanted = resumeOnPrompt.current;
+    resumeOnPrompt.current = null;
+    if (isWanted) await runResume(() => reopenMatch(isWanted));
   };
 
   /** Cancelling the claim prompt on a closed match leaves it closed, on screen. */
   const cancelResume = () => {
     resumeAttempt.current += 1;
-    resumeAfterPrompt.current = false;
+    resumeOnPrompt.current = null;
     setClaimPrompt(null);
   };
 
@@ -638,7 +556,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       setClaimPrompt(null);
       const loaded = await refreshAfterClaim();
       // Not loaded: the alert's retry only refreshes the match, which then offers to resume again.
-      if (!loaded) resumeAfterPrompt.current = false;
+      if (!loaded) resumeOnPrompt.current = null;
       return loaded;
     } finally {
       ownClaimFlow.current = false;
@@ -650,10 +568,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     setClaimBusy(true);
     try {
       if (claimPrompt.kind === "taken") {
-        if ((await forceClaim()) && resumeAfterPrompt.current) {
-          resumeAfterPrompt.current = false;
-          await runResume(() => reopenMatch(true));
-        }
+        if (await forceClaim()) await resumeAfterPrompt();
       } else {
         await db.syncManager.claimMatchOffline(matchId);
         setClaimPrompt(null);
@@ -666,11 +581,11 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
           console.warn("Reading the claim after confirming offline scoring failed:", error);
         }
         if (offlineConfirmFollowUp(claim) === "needs-connection") {
+          resumeOnPrompt.current = null;
           toast({ variant: "destructive", title: tSync("claim.takeBackNeedsConnection") });
-        } else if (resumeAfterPrompt.current) {
-          await runResume(() => reopenMatch(false));
+        } else {
+          await resumeAfterPrompt();
         }
-        resumeAfterPrompt.current = false;
       }
     } finally {
       setClaimBusy(false);

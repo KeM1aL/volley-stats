@@ -120,9 +120,11 @@ describe("closing a match no team has won, and resuming it", () => {
     await device.restart();
     await device.signIn();
 
-    expect(await resumeInterruptedMatch(device.db, suite.matchId())).toBe(true);
-    const resumed = await pageState(state.sets);
-    expect(resumed.match).toMatchObject({ status: "live", home_score: 1, away_score: 0 });
+    const resumed = (await resumeInterruptedMatch(device.db, suite.matchId()))!;
+    expect(resumed.match).toMatchObject({ status: "live", home_score: 1, away_score: 0, match_formats: { sets_to_win: 2 } });
+    expect(resumed.currentSet!.id).toBe(second.id);
+    expect(resumed.score).toEqual({ home: 2, away: 0 });
+    expect((await localMatch()).status).toBe("live");
     const point = aScorePoint(suite.matchId(), second.id, 3) as unknown as ScorePoint;
     await new ScorePointCommand(resumed, point, true, db).execute();
     expect(serverMatch().status).toBe("completed");
@@ -137,13 +139,21 @@ describe("closing a match no team has won, and resuming it", () => {
 
   it("resuming a match that is not interrupted writes nothing", async () => {
     const before = await localMatch();
-    expect(await resumeInterruptedMatch(device.db, suite.matchId())).toBe(false);
+    expect((await resumeInterruptedMatch(device.db, suite.matchId()))!.match).toMatchObject({ status: "live" });
     expect(await localMatch()).toEqual(before);
 
     await device.db.matches.findOne(suite.matchId()).update({ $set: { status: "completed", home_score: 2 } });
     const won = await localMatch();
-    expect(await resumeInterruptedMatch(device.db, suite.matchId())).toBe(false);
+    expect((await resumeInterruptedMatch(device.db, suite.matchId()))!.match).toMatchObject({ status: "completed", home_score: 2 });
     expect(await localMatch()).toEqual(won);
+  });
+
+  it("given up meanwhile, a resume writes nothing", async () => {
+    const { state } = await duringSecondSet();
+    await new CloseMatchCommand(state, db).execute();
+    const closed = await localMatch();
+    expect(await resumeInterruptedMatch(device.db, suite.matchId(), () => false)).toBeNull();
+    expect(await localMatch()).toEqual(closed);
   });
 
   it.each([
@@ -159,7 +169,7 @@ describe("closing a match no team has won, and resuming it", () => {
     expect(await device.manager.claimMatch(suite.matchId())).toMatchObject({ claimed: false });
     expect(await device.manager.claimMatch(suite.matchId(), true)).toMatchObject({ claimed: true });
     expect(await device.manager.refreshMatch(suite.matchId())).toBe(true);
-    expect(await resumeInterruptedMatch(device.db, suite.matchId())).toBe(false);
+    expect((await resumeInterruptedMatch(device.db, suite.matchId()))!.match).toMatchObject(elsewhere);
     await device.settle(suite.matchId());
     expect(serverMatch()).toMatchObject(elsewhere);
   });

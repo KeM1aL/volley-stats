@@ -1,18 +1,28 @@
+import type { MatchState } from "@/lib/commands/command";
 import type { MatchFormat } from "@/lib/types";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
 import { isInterruptedMatch } from "./interrupted";
+import { readMatchAndSets, readMatchState } from "./local-match-state";
 
 /**
- * Puts an interrupted match back in progress; its sets, points and scores were never touched. Returns false, and
- * writes nothing, when the match on this device is not interrupted (another device resumed or finished it).
+ * Puts an interrupted match back in progress; its sets, points and scores are not touched. Returns the match as this
+ * device has it now, which may be further than what the screen shows: another device may have resumed it since it was
+ * opened. One that is not interrupted any more is returned as it is, without writing anything. Null, and nothing
+ * written, when `isWanted` says no (the person left meanwhile), or when the match isn't on this device.
  * Not a command: undoing the first action after a resume must not close the match again.
  */
-export async function resumeInterruptedMatch(db: LocalDatabase, matchId: string): Promise<boolean> {
-  const match = await db.matches.findOne(matchId).exec();
+export async function resumeInterruptedMatch(
+  db: LocalDatabase,
+  matchId: string,
+  isWanted: () => boolean = () => true
+): Promise<MatchState | null> {
+  const { match, sets } = await readMatchAndSets(db, matchId);
   const format = match && (await db.match_formats.findOne(match.match_format_id).exec());
-  if (!format) return false;
-  const match_formats = format.toMutableJSON() as MatchFormat;
-  if (!isInterruptedMatch({ ...match.toMutableJSON(), match_formats })) return false;
-  await match.incrementalPatch({ status: "live" });
-  return true;
+  if (!format) return null;
+  match.match_formats = format.toMutableJSON() as MatchFormat;
+  const state = await readMatchState(db, match, sets);
+  if (!isWanted()) return null;
+  if (!isInterruptedMatch(match)) return state;
+  await (await db.matches.findOne(matchId).exec(true)).incrementalPatch({ status: "live" });
+  return { ...state, match: { ...match, status: "live" } };
 }
