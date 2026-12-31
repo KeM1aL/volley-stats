@@ -108,7 +108,11 @@ export class TrackedMatches {
   }
 
   private change(matchId: string, change: (entry: TrackedMatch) => TrackedMatch): Promise<void> {
-    return this.modify((matches) => (matches[matchId] ? { ...matches, [matchId]: change(matches[matchId]) } : matches));
+    return this.modify((matches) => {
+      const entry = matches[matchId];
+      const changed = entry && change(entry);
+      return changed === entry ? matches : { ...matches, [matchId]: changed };
+    });
   }
 
   remove(matchId: string): Promise<void> {
@@ -118,7 +122,10 @@ export class TrackedMatches {
     });
   }
 
-  /** Read-modify-write, serialized within this tab. */
+  /**
+   * Read-modify-write, serialized within this tab. Nothing is written when `change` returns the same map: every write
+   * makes the sync and the live page go over the matches again.
+   */
   private modify(change: (matches: TrackedMatchMap) => TrackedMatchMap): Promise<void> {
     const run = async () => {
       let doc = await this.db.getLocal<TrackedDoc>(DOC_ID);
@@ -133,6 +140,8 @@ export class TrackedMatches {
           if (!doc) throw err;
         }
       }
+      const current: TrackedMatchMap = doc.toJSON().data.matches ?? {};
+      if (change(current) === current) return;
       await doc.incrementalModify((data: TrackedDoc) => ({ ...data, matches: change({ ...data.matches }) }));
     };
     const next = this.queue.then(run, run);

@@ -601,6 +601,24 @@ describe("settling a match", () => {
       await expectServerEqualsDevice(d, matchId);
     });
 
+    it.each([
+      { what: "without a session", signedIn: false },
+      { what: "with a session", signedIn: true },
+    ])("notes once that it records without the server, however many uploads fail ($what)", async ({ signedIn }) => {
+      await d.scoreMatch(matchId);
+      const set = await d.startSet(matchId);
+      await d.settle(matchId);
+      const claims: unknown[] = [];
+      const watching = d.manager.tracked.get$().subscribe((matches) => claims.push(matches[matchId].claim));
+      d.signedIn = signedIn;
+      d.goOffline();
+      await score(set.id, 1);
+      await until("pending-force");
+      await holdsFor(() => claims.length <= 2, 500, "the tracked matches are written once");
+      watching.unsubscribe();
+      expect(claims).toEqual(["held", "pending-force"]);
+    });
+
     it("uploads as soon as the server is found again, not one retry later", async () => {
       const RETRY_MS = 1000;
       await d.dispose();
