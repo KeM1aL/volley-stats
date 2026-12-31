@@ -685,7 +685,7 @@ export class SyncManager {
         pullGate: this.pullGate,
         onSuperseded: (id) => this.onSuperseded(id),
         onUnreachable: (id) => this.tracked.recordedWithoutServer(id),
-        onIdle: (id) => this.clearUnsentRecord(id),
+        onIdle: (id) => this.onIdle(id),
         onSynced: (id) => this.syncStates.set(id, "synced"),
         waitForLeadership: this.options.waitForLeadership ?? true,
         retryTime: this.options.retryTime ?? DEFAULT_RETRY_MS,
@@ -833,8 +833,14 @@ export class SyncManager {
     throw new Error(`match ${matchId}: the server's rows wait until it is settled`);
   };
 
-  private async clearUnsentRecord(matchId: string): Promise<void> {
-    if (!(await this.tracked.entry(matchId))?.unsentRecord) return;
+  private async onIdle(matchId: string): Promise<void> {
+    const entry = await this.tracked.entry(matchId);
+    // A finished match is opened without asking who scores it. The whole of the other record is stored first.
+    if (entry?.replaced && entry.claim === "held" && (await this.awaitMatchInSync(matchId))) {
+      const holder = await this.askHolder(matchId);
+      if (holder.deviceId && holder.deviceId !== (await this.deviceId)) await this.markLost(matchId, holder, "held");
+    }
+    if (!entry?.unsentRecord) return;
     if ((await this.pendingChanges.count({ matchId, statuses: ["pending"] })) > 0) return;
     await this.tracked.recordUploaded(matchId);
   }

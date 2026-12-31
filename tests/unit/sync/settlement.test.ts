@@ -742,6 +742,21 @@ describe("settling a match", () => {
         await reopen();
         await until("lost");
         expect(await d.db.score_points.find({ selector: { match_id: matchId } }).exec(), "the points it shows").toHaveLength(5);
+    it("is true for a finished match, which is opened without asking for scoring", async () => {
+      await d.scoreMatch(matchId);
+      const set = await d.startSet(matchId);
+      await score(set.id, 2);
+      await d.db.matches.findOne(matchId).update({ $set: { status: "completed" } });
+      await d.settle(matchId);
+      for (const point of live("score_points")) server.seed("score_points", { ...point, _deleted: true });
+      otherDeviceScores(5);
+      await d.openMatch(matchId);
+      await until("lost");
+      expect(await d.manager.tracked.entry(matchId)).toMatchObject({ lostTo: { name: "Sam" } });
+      expect(await d.manager.wasReplaced(matchId)).toBe(true);
+      expect(await d.db.score_points.find({ selector: { match_id: matchId } }).exec(), "the points it shows").toHaveLength(5);
+    });
+
         expect(await d.manager.wasReplaced(matchId)).toBe(false);
       });
     });

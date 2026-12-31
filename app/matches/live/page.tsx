@@ -710,9 +710,45 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     return <div>{t("live.matchNotFound")}</div>;
   }
 
+  // What keeps this device from scoring, above the final score or instead of the scoring controls.
+  const renderClaimNotice = () => {
+    if (claimBusy || (settling && !refreshFailed)) {
+      return (
+        <div className="h-full flex items-center justify-center" role="status" aria-busy="true">
+          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary" />
+        </div>
+      );
+    }
+    if (refreshFailed) {
+      return (
+        <Alert variant="destructive" className="m-2 w-auto" data-testid="refresh-failed">
+          <AlertDescription className="flex flex-col items-start gap-2">
+            <span>{tSync("claim.refreshFailed")}</span>
+            <Button size="sm" variant="outline" onClick={() => void takeScoring()} data-testid="retry-refresh">
+              {tSync("badge.retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      );
+    }
+    if (lost) return <TakenOverBanner matchId={matchId} holder={tracked.lostTo} onTakeBack={() => void takeScoring()} />;
+    return null;
+  };
+
+  const claimDialog = (
+    <ScorerClaimDialog
+      prompt={claimPrompt}
+      busy={claimBusy}
+      onCancel={() => router.push(routes.matches())}
+      onConfirm={() => void (claimPrompt?.kind === "taken" ? takeScoring() : scoreOffline())}
+    />
+  );
+
   if (matchState.match.status === "completed") {
     return (
       <div className="space-y-1">
+        {renderClaimNotice()}
+        {claimDialog}
         <div className="w-full ml-auto">
           <MatchScoreDetails
             match={matchState.match}
@@ -836,26 +872,8 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   // Helper to render main content
   const renderMainContent = () => {
     if (!matchState.match) return null;
-    if (claimBusy || (settling && !refreshFailed)) {
-      return (
-        <div className="h-full flex items-center justify-center" role="status" aria-busy="true">
-          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary" />
-        </div>
-      );
-    }
-    if (refreshFailed) {
-      return (
-        <Alert variant="destructive" className="m-2 w-auto" data-testid="refresh-failed">
-          <AlertDescription className="flex flex-col items-start gap-2">
-            <span>{tSync("claim.refreshFailed")}</span>
-            <Button size="sm" variant="outline" onClick={() => void takeScoring()} data-testid="retry-refresh">
-              {tSync("badge.retry")}
-            </Button>
-          </AlertDescription>
-        </Alert>
-      );
-    }
-    if (lost) return <TakenOverBanner matchId={matchId} holder={tracked.lostTo} onTakeBack={() => void takeScoring()} />;
+    const notice = renderClaimNotice();
+    if (notice) return notice;
     if (claimPrompt) return null;
 
     if (!matchState.currentSet || matchState.currentSet.status === "completed") {
@@ -1059,12 +1077,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         </div>
       </div>
 
-      <ScorerClaimDialog
-        prompt={claimPrompt}
-        busy={claimBusy}
-        onCancel={() => router.push(routes.matches())}
-        onConfirm={() => void (claimPrompt?.kind === "taken" ? takeScoring() : scoreOffline())}
-      />
+      {claimDialog}
 
       {managedTeam && (
         <LatePlayerDialog
