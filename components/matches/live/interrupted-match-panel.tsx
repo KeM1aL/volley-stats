@@ -1,8 +1,8 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { Play, RotateCcw } from "lucide-react";
+import { Loader2, Play, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -23,8 +23,14 @@ export function InterruptedMatchPanel({
 }) {
   const t = useTranslations("matches.live");
   const te = useTranslations("enums");
+  // The confirmation that closed the match is gone, and the focus with it: it goes on from here.
+  const panel = useRef<HTMLDivElement>(null);
+  const justClosed = useRef(!!onUndo);
+  useEffect(() => {
+    if (justClosed.current) panel.current?.focus();
+  }, []);
   return (
-    <div className="space-y-2 py-2 text-center" data-testid="interrupted-match">
+    <div ref={panel} tabIndex={-1} className="space-y-2 py-2 text-center outline-none" data-testid="interrupted-match">
       <p className="text-lg font-semibold">{te("matchStatus.interrupted")}</p>
       <p className="text-sm text-muted-foreground">{t("interrupted.description")}</p>
       {blocked ??
@@ -34,8 +40,8 @@ export function InterruptedMatchPanel({
             {t("cancelLastAction")}
           </Button>
         ) : (
-          <Button data-testid="resume-match" disabled={resuming} onClick={onResume}>
-            <Play className="h-4 w-4 mr-2" />
+          <Button data-testid="resume-match" disabled={resuming} aria-busy={resuming} onClick={onResume}>
+            {resuming ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Play className="h-4 w-4 mr-2" />}
             {t("interrupted.resume")}
           </Button>
         ))}

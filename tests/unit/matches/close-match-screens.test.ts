@@ -5,7 +5,9 @@ import { InterruptedMatchPanel } from "@/components/matches/live/interrupted-mat
 import { LiveMatchSidebar } from "@/components/matches/live/live-match-sidebar";
 import type { Match, Set } from "@/lib/types";
 import { aSet } from "../helpers/fixtures";
+import { browser, mount } from "../helpers/mount";
 import { renderHtml } from "../helpers/render";
+import { sleep } from "../helpers/wait";
 
 // The dialog's content goes through a portal, which has no HTML on the server: plain elements instead.
 vi.mock("@/components/ui/alert-dialog", () => {
@@ -122,7 +124,22 @@ describe("the end screen of an interrupted match", () => {
     expect(html).not.toMatch(/undo-btn|resume-match/);
   });
 
-  it("does not take a second tap while resuming", () => {
+  it("shows it is waiting and takes no second tap while resuming", () => {
+    expect(panel({})).not.toMatch(/animate-spin|disabled=""/);
     expect(panel({ resuming: true })).toMatch(/<button[^>]*disabled=""/);
+    expect(panel({ resuming: true })).toContain("animate-spin");
+  });
+
+  it.each([
+    ["takes the focus the confirmation leaves, right after closing", () => {}, true],
+    ["leaves the focus alone when the match is opened later", undefined, false],
+  ])("%s", async (_what, onUndo, focused) => {
+    browser.document.activeElement = null;
+    const { unmount } = await mount(
+      createElement(InterruptedMatchPanel, { blocked: null, onResume: () => {}, resuming: false, onUndo })
+    );
+    await sleep(20);
+    expect(!!browser.document.activeElement).toBe(focused);
+    unmount();
   });
 });
