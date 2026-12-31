@@ -8,7 +8,7 @@ import type { LocalDatabase } from "../collections";
 import type { ClaimFollowUp } from "./claim-flow";
 import type { ClaimCheck } from "./dependencies";
 import { sendLooseEvents } from "./loose-events";
-import { recordRows, type Completeness } from "./match-record";
+import { goesFurther, type Completeness } from "./match-record";
 import { MatchSync, type MatchSyncDeps } from "./match-sync";
 import type { PendingChanges, PendingStatus } from "./pending-changes";
 import type { SyncPlatform } from "./platform/types";
@@ -23,6 +23,7 @@ import {
   readLocalRecord,
   readServerRecord,
   recordUploaded,
+  replacesPoints,
   takeServerRecord,
   type LocalRecord,
   type ServerRecord,
@@ -453,6 +454,8 @@ export class SyncManager {
       const over = holder.deviceId === null ? null : await this.recordToTakeOver(matchId, holder);
       if (over === "none") return { claimed: false, holder };
       let result: ClaimResult;
+      // Before it is sent: the server may name this device without its answer ever coming.
+      if (over) await this.tracked.takingOver(matchId, over, holder.claimedAt);
       try {
         result = await this.requestClaim(matchId, over !== null);
       } catch (error) {
@@ -461,7 +464,6 @@ export class SyncManager {
         throw error;
       }
       if (!result.claimed) throw new Error("another device got scoring first");
-      if (over) await this.tracked.tookOver(matchId, over);
       await this.settleClaimed(matchId, over !== null, result.holder);
       return result;
     });
@@ -496,7 +498,7 @@ export class SyncManager {
     if ((await this.applySettlement(matchId, server, { lostTo: server.holder })) !== "here") return "none";
     const { server: over } = await this.compare(matchId, server);
     const entry = await this.tracked.entry(matchId);
-    if (entry && mayTakeOverByItself(entry, over)) return over;
+    if (entry && mayTakeOverByItself(entry, over, holder.claimedAt)) return over;
     this.leftToPerson.set(matchId, state);
     await this.tracked.leftToPerson(matchId, server.holder);
     throw new PersonDecidesError(server.holder);
@@ -530,12 +532,13 @@ export class SyncManager {
         if (!sent || !stillOurs) {
           sent = null;
           const local = await this.readLocalRecord(matchId);
-          const { keepsHere, changedElsewhere } = await compareRecords(this.options.db, matchId, server, local);
+          const { changedElsewhere, here, ...compared } = await compareRecords(this.options.db, matchId, server, local);
+          const { replacing } = entry;
+          const stillChosen = replacing?.claimedAt === server.holder.claimedAt && goesFurther(here, replacing.over);
+          const keepsHere = stillChosen || compared.keepsHere;
           const whole =
-            changedElsewhere ||
-            local.entries.some((change) => change.status === "superseded") ||
-            (!!entry.replacing && recordRows(local.rows).sets.length > 0);
-          contested ||= changedElsewhere || !!entry.replacing;
+            stillChosen || changedElsewhere || local.entries.some((change) => change.status === "superseded");
+          contested ||= changedElsewhere || !!replacing;
           if (!keepsHere || !whole) {
             const kept = await this.applySettlement(matchId, server, { contested });
             if (kept && kept !== (keepsHere ? "here" : "server")) throw new Error("the match changed here meanwhile");
@@ -543,7 +546,7 @@ export class SyncManager {
           }
           await this.exclusively(async () => {
             await this.pendingChanges.reviveMatch(matchId);
-            await this.tracked.replaceRecord(matchId);
+            if (!stillChosen) await this.tracked.replaceRecord(matchId, { claimedAt: server.holder.claimedAt, over: compared.server });
           });
           this.replacing$.next(matchId);
           sent = await this.sendRecord(matchId, server, local);
@@ -673,6 +676,8 @@ export class SyncManager {
           const { rows } = await readLocalRecord(db, this.pendingChanges, matchId);
           const changes = changesToServerRecord(server.rows, { rows, entries: local.entries });
           await this.tracked.setClaim(matchId, "settling", entry.lostTo);
+          // Before the points go: afterwards nothing here tells it any more.
+          if (lostTo && replacesPoints(server.rows, rows)) await this.tracked.recordReplaced(matchId);
           await takeServerRecord(db, this.pendingChanges, matchId, changes, local.entries);
           rewritten = true;
         }
@@ -707,8 +712,8 @@ export class SyncManager {
   }
 
   /**
-   * Whether the record of a match lost by this device was replaced by the other one's, before the loss was known (the
-   * pull noted it) or since.
+   * Whether the record of a match lost by this device was replaced by the other one's: before the loss was known, while
+   * it was settled (both noted it), or since. Once true it is noted on the tracked match, where the live page reads it.
    */
   async wasReplaced(matchId: string): Promise<boolean> {
     if ((await this.tracked.entry(matchId))?.replaced) return true;
@@ -719,7 +724,9 @@ export class SyncManager {
       .eq("_deleted", true)
       .setHeader("x-device-id", await this.deviceId);
     if (error) throw error;
-    return this.showsPointsDeletedAsTheyWere(data ?? []);
+    const replaced = await this.showsPointsDeletedAsTheyWere(data ?? []);
+    if (replaced) await this.tracked.recordReplaced(matchId, (entry) => entry.claim === "lost");
+    return replaced;
   }
 
   /** What replacing a record does to its points; one undone by the scoring device gets a new time instead. */
@@ -764,7 +771,7 @@ export class SyncManager {
   /**
    * On every resume: has another device taken over a match this device holds? Can a match recorded without the server be
    * settled? And does the server name this device for a match it lost (scoring was taken back, then the server couldn't
-   * be read)? Then the take-back is finished here.
+   * be read)? Then the take-back is finished here. Otherwise, was the record of that lost match replaced since?
    */
   async checkClaims(): Promise<void> {
     const user = this.user;
@@ -788,6 +795,7 @@ export class SyncManager {
       try {
         if (claim === "held" && holder.deviceId && holder.deviceId !== deviceId) await this.markLost(matchId, holder, claim);
         if (claim === "lost" && holder.deviceId === deviceId) await this.settleClaimed(matchId, true);
+        else if (claim === "lost") await this.wasReplaced(matchId);
       } catch (error) {
         console.warn(`[sync] match ${matchId}: updating the claim failed`, error);
       }

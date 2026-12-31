@@ -44,7 +44,7 @@ import {
   SetSetupCommand,
   SubstitutionCommand,
 } from "@/lib/commands/match-commands";
-import { useRecordReplaced } from "@/hooks/use-record-replaced";
+import { useAskIfReplaced } from "@/hooks/use-ask-if-replaced";
 import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useSetLineup } from "@/hooks/use-set-lineup";
 import { useMatchApi } from "@/hooks/use-match-api";
@@ -150,8 +150,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const lost = tracked?.claim === "lost";
   // Scored here and on another device: this one no longer takes scoring by itself, and goes on recording meanwhile.
   const scoredTwice = tracked?.claim === "pending-force" ? tracked.lostTo : null;
-  // Asked here once: the banner is on the page twice (desktop and mobile panels).
-  const replaced = useRecordReplaced(matchId, lost);
+  // Asked and read here once: the banner is on the page twice (desktop and mobile panels).
+  const replaced = !!tracked?.replaced;
+  useAskIfReplaced(matchId, lost && !replaced);
   // The match on this device is being replaced by the server's record.
   const settling = tracked?.claim === "settling";
   // Scoring is this device's but the server's match couldn't be read: blocked, with a retry, until it is.

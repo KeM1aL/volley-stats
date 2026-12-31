@@ -144,7 +144,8 @@ export interface Comparison {
   goesFurther: boolean;
   /** The record on this device is kept: all of it, or its unsent changes when nobody else recorded anything. */
   keepsHere: boolean;
-  /** How far the server's record goes. */
+  /** How far each record goes. */
+  here: Completeness;
   server: Completeness;
 }
 
@@ -161,13 +162,15 @@ export async function compareRecords(
   const known = await knownDeletedRows(db, matchId, server.rows, rows);
   const changed = changedElsewhere(server.rows, rows, known);
   const theirs = completeness(server.rows, rows, server.rules);
-  const further = goesFurther(completeness(rows, server.rows, server.rules), theirs);
+  const ours = completeness(rows, server.rows, server.rules);
+  const further = goesFurther(ours, theirs);
   // What a takeover had put aside only comes back as a whole record, and one without a set is none.
   const nothingLeft = entries.some((entry) => entry.status === "superseded") && recordRows(rows).sets.length === 0;
   return {
     changedElsewhere: changed,
     goesFurther: further,
     keepsHere: entries.length > 0 && (!changed || further) && !nothingLeft,
+    here: ours,
     server: theirs,
   };
 }
@@ -269,6 +272,18 @@ export async function recordUploaded(
   }
   await pending.uploadedTogether(versions);
   return mergeMatchRow(db, pending, matchId, server);
+}
+
+/**
+ * Whether the server's record takes the place of points of this device: it never had them, or deleted them as they were.
+ * One undone by the scoring device got a new time instead.
+ */
+export function replacesPoints(server: MatchRecord, here: MatchRecord): boolean {
+  const onServer = byId(server.score_points);
+  return recordRows(here).score_points.some((point) => {
+    const theirs = onServer.get(point.id);
+    return !theirs || (theirs._deleted && isoToMicros(theirs.updated_at) === isoToMicros(point.updated_at));
+  });
 }
 
 /** What one row of the match becomes on this device. */

@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createElement } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
+import { askUntilReplaced } from "@/hooks/use-ask-if-replaced";
 import { renderHtml } from "../helpers/render";
+
+vi.mock("@/lib/supabase/client", () => ({ supabase: {} }));
 
 const holder = { deviceId: "device-b", userId: "user-2", name: "Sam", deviceLabel: "iPad", claimedAt: null, lastActivityAt: null };
 type State = Parameters<typeof TakenOverBanner>[0]["state"];
@@ -32,5 +35,31 @@ describe("another device scores the match", () => {
     expect(page).toContain('tracked?.claim === "pending-force" ? tracked.lostTo : null');
     expect(page.match(/\{scoredTwiceNotice\}/g), "in the finished match and in the live one").toHaveLength(2);
     expect(page).toContain("db.syncManager.claimOf(matchId");
+    expect(page).toContain("const replaced = !!tracked?.replaced;");
+    expect(page).toContain("useAskIfReplaced(matchId, lost && !replaced);");
+  });
+});
+
+describe("while a lost match is open", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("asks until the other record is there, however late it comes, then stops", async () => {
+    vi.useFakeTimers();
+    let replaced = false;
+    const ask = vi.fn(async () => {
+      if (ask.mock.calls.length === 1) throw new Error("no network");
+      return replaced;
+    });
+    const told = vi.fn();
+    askUntilReplaced(ask).subscribe(told);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(ask.mock.calls.length).toBeLessThan(35);
+    expect(told).not.toHaveBeenCalled();
+    replaced = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(told).toHaveBeenCalledWith(true);
+    const asked = ask.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ask).toHaveBeenCalledTimes(asked);
   });
 });

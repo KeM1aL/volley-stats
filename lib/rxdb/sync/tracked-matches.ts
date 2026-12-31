@@ -32,12 +32,16 @@ export interface TrackedMatch {
   /** Another device's record replaced this one's; until this device holds scoring again. */
   replaced?: true;
   /**
-   * This device's record was chosen over another one, and the server may have taken it already (an answer that was lost):
-   * unless somebody recorded something since, what is left goes the same way, whole, not row by row.
+   * This device's record was chosen over another one, which goes as far as `over`, under this claim, and the server may
+   * have taken it already (an answer that was lost). What is left goes the same way, whole, not row by row; and the choice
+   * stands as long as nobody else scored and this record still goes further, whatever the server has by then.
    */
-  replacing?: true;
-  /** The furthest record of the server this device took scoring over by itself, and how many times. */
-  tookOver?: { record: Completeness; times: number };
+  replacing?: { claimedAt: string | null; over: Completeness };
+  /**
+   * The furthest record of the server this device asked to take scoring over by itself, how many times, and the claim
+   * it last did it from (when it was made). Written before the server is asked, so a lost answer counts too.
+   */
+  tookOver?: { record: Completeness; times: number; from: string | null };
 }
 
 /**
@@ -54,11 +58,16 @@ export const MAX_TAKEOVERS_OF_A_RECORD = 3;
 /**
  * Whether this device may take scoring by itself over this record of the server, which goes less far than its own.
  * Each time it must go further than the last one, a few tries apart, so two devices can't take scoring from each other
- * for ever: records only grow when somebody scores. Past that, the person decides.
+ * for ever: records only grow when somebody scores. Past that, the person decides. `from`: when the other device got
+ * scoring. If the last request left that as it was, it never got through, and is sent again.
  */
-export function mayTakeOverByItself({ tookOver }: TrackedMatch, record: Completeness): boolean {
-  return !tookOver || goesFurther(record, tookOver.record) || tookOver.times < MAX_TAKEOVERS_OF_A_RECORD;
+export function mayTakeOverByItself({ tookOver }: TrackedMatch, record: Completeness, from: string | null): boolean {
+  if (!tookOver || goesFurther(record, tookOver.record) || tookOver.times < MAX_TAKEOVERS_OF_A_RECORD) return true;
+  return askedFrom(tookOver, from);
 }
+
+const askedFrom = (tookOver: NonNullable<TrackedMatch["tookOver"]>, from: string | null): boolean =>
+  from !== null && tookOver.from === from;
 
 export type TrackedMatchMap = Record<string, TrackedMatch>;
 
@@ -104,7 +113,7 @@ export class TrackedMatches {
       ...entry,
       claim,
       lostTo,
-      ...(claim === "lost" && replaced ? { replaced } : {}),
+      ...(claim !== "held" && replaced ? { replaced } : {}),
       ...(unsentRecord ? { unsentRecord: true } : {}),
     }));
   }
@@ -125,12 +134,12 @@ export class TrackedMatches {
    * This device's record is kept and about to replace the other one. It can go on being written: until the server took
    * it, the match is scored without the server, as before.
    */
-  replaceRecord(matchId: string): Promise<void> {
+  replaceRecord(matchId: string, replacing: NonNullable<TrackedMatch["replacing"]>): Promise<void> {
     return this.change(matchId, ({ replaced: _replaced, ...entry }) => ({
       ...entry,
       claim: "pending-force",
       lostTo: null,
-      replacing: true,
+      replacing,
     }));
   }
 
@@ -139,17 +148,19 @@ export class TrackedMatches {
     return this.change(matchId, (entry) => (entry.claim === "pending-force" ? { ...entry, lostTo: holder } : entry));
   }
 
-  /** This device took scoring by itself from the one whose record goes this far. */
-  tookOver(matchId: string, record: Completeness): Promise<void> {
+  /** This device is about to take scoring by itself from the one whose record goes this far, and that got it at `from`. */
+  takingOver(matchId: string, record: Completeness, from: string | null): Promise<void> {
     return this.change(matchId, (entry) => {
-      const again = entry.tookOver && !goesFurther(record, entry.tookOver.record) ? entry.tookOver : null;
-      return { ...entry, tookOver: again ? { ...again, times: again.times + 1 } : { record, times: 1 } };
+      const { tookOver } = entry;
+      if (!tookOver || goesFurther(record, tookOver.record)) return { ...entry, tookOver: { record, times: 1, from } };
+      if (askedFrom(tookOver, from)) return entry;
+      return { ...entry, tookOver: { ...tookOver, times: tookOver.times + 1, from } };
     });
   }
 
-  /** The rows of another device's record are about to take the place of this one's. */
-  recordReplaced(matchId: string): Promise<void> {
-    return this.change(matchId, (entry) => ({ ...entry, replaced: true }));
+  /** Another device's record took the place of this one's, or is about to, if `when` still holds of the match. */
+  recordReplaced(matchId: string, when: (entry: TrackedMatch) => boolean = () => true): Promise<void> {
+    return this.change(matchId, (entry) => (!entry.replaced && when(entry) ? { ...entry, replaced: true } : entry));
   }
 
   /** Everything this device recorded of the match is on the server. */

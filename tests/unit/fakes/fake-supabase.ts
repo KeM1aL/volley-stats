@@ -324,6 +324,7 @@ export class FakeSupabaseServer {
     this.faults.length = 0;
     this.writeFaults.length = 0;
     this.tableFaults.clear();
+    this.lostResponses.clear();
   }
   /** The next `count` writes to this table (or calls of this RPC, `rpc:<name>`) commit, but their responses are lost (status 0). */
   loseNextResponse(table: string, count = 1): void {
@@ -577,6 +578,7 @@ export class FakeSupabaseServer {
           scorer_claimed_at: now,
           _modified: now,
         });
+        if (this.consumeLostResponse(`rpc:${call.name}`)) return networkError();
         return ok({ claimed: true, ...this.scorerInfo(match) });
       }
       return ok({ claimed: false, ...this.scorerInfo(match) });

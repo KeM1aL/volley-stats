@@ -205,6 +205,27 @@ describe("a record that replaces another one", () => {
       await finishes([5]);
     });
 
+    it.each(stops)("%s, then undone here until the other record goes further", async (when, stop) => {
+      await recordOffline([5]);
+      await otherRecord([4]);
+      stop();
+      server.onRpc = (name) => name === "replace_match_record" && d.goOffline();
+      d.goOnline();
+      await waitFor(() => !d.online, { message: "the call cut" });
+      server.onRpc = null;
+      for (const number of [5, 4]) {
+        const point = (await d.db.score_points.findOne({ selector: { match_id: matchId, point_number: number } }).exec())!;
+        await d.db.player_stats.findOne(point.player_stat_id!).remove();
+        await point.remove();
+      }
+      await (await lastSet()).incrementalPatch({ home_score: 2, away_score: 1 });
+      d.goOnline();
+      // Kept, unless this device's was already the only one left.
+      const isBefore = when.startsWith("before");
+      await finishes([isBefore ? 4 : 3]);
+      expect(settled).toEqual([isBefore ? { matchId, kept: "server", rewritten: true } : { matchId, kept: "here", rewritten: false }]);
+    });
+
     it.each(stops)("%s, and the app closed: opened again, it finishes by itself", async (_, stop) => {
       const { mine } = await stopped(stop);
       await d.restart();
@@ -529,6 +550,50 @@ describe("a record that replaces another one", () => {
       expect(calls().map((call) => call.status)).toEqual([200, 200]);
     });
 
+    describe.each([
+      ["whose answer was lost", () => server.loseNextResponse(FUNCTION)],
+      ["whose answer came", () => undefined],
+    ])("after a call %s, cut before the last reading", (_, stop) => {
+      it.each(["at once", "after one more cut", "in the app opened again"])("is removed %s, by a call that sends the record again", async (when) => {
+        await recordOffline([5]);
+        const other = await otherRecord([3]);
+        const row = late(() => {
+          d.goOffline();
+          return ["player_stats", aPlayerStat(matchId, other.rows.sets[0].id)];
+        });
+        stop();
+        d.goOnline();
+        await waitFor(() => !d.online, { message: "cut" });
+        await holdsFor(async () => (await claimOf()) === "pending-force", 100, "can be scored");
+        if (when === "after one more cut") {
+          server.failNextOn(FUNCTION, "network");
+          d.goOnline();
+          await waitFor(() => calls().length === 2, { message: "sent again" });
+        }
+        if (when === "in the app opened again") await d.restart();
+        d.goOnline();
+        if (when === "in the app opened again") await signIn();
+        await finishes([5]);
+        expect(row()).toMatchObject({ _deleted: true });
+      });
+    });
+
+    it("isn't one in the app opened again, when another device scored in between", async () => {
+      await recordOffline([5]);
+      const other = await otherRecord([3]);
+      server.onRpc = (name, { status }) => name === "replace_match_record" && status === 200 && d.goOffline();
+      d.goOnline();
+      await waitFor(() => !d.online, { message: "cut" });
+      server.onRpc = null;
+      await other.takeScoring();
+      await other.adopt().scoreOnline();
+      server.setScorer(matchId, { deviceId: "device-a" });
+      await d.restart();
+      d.goOnline();
+      await signIn();
+      await finishes([6]);
+    });
+
     it("a comment outside the sets stays, without a second call", async () => {
       await recordOffline([5]);
       await otherRecord([3]);
@@ -645,6 +710,124 @@ describe("a record that replaces another one", () => {
     });
   });
 
+  describe("on the device whose record is replaced", () => {
+    /** What the live page does when it opens. */
+    async function openPage(): Promise<void> {
+      await d.openMatch(matchId);
+      await d.manager.claimMatch(matchId).catch(() => undefined);
+    }
+
+    const records: [string, () => Promise<void>][] = [
+      ["recorded online", async () => {
+        await d.scoreMatch(matchId);
+        await d.recordSets(matchId, [3]);
+        await d.settle(matchId);
+      }],
+      // Its own record had just replaced another one: the server is thought to have a part of it only.
+      ["kept over another one before", async () => {
+        await recordOffline([3]);
+        await otherRecord([2]);
+        d.goOnline();
+        await until("held");
+        await d.settle(matchId);
+        await d.manager.tracked.setClaim(matchId, "held", null, { unsentRecord: true });
+      }],
+      ["recorded partly without network", async () => {
+        await d.scoreMatch(matchId);
+        const [setId] = await d.recordSets(matchId, [2]);
+        await d.settle(matchId);
+        d.goOffline();
+        await d.recordRally(matchId, setId, 3);
+        await until("pending-force");
+      }],
+    ];
+    const returns: [string, () => Promise<void>, () => Promise<void>][] = [
+      ["left open", async () => undefined, async () => d.platform.foreground()],
+      ["offline", async () => d.goOffline(), async () => undefined],
+      ["closed", async () => d.manager.destroy(), async () => {
+        await d.restart();
+        await signIn();
+        await openPage();
+      }],
+    ];
+    const moments: [string, boolean][] = [["knowing that scoring was taken", true], ["knowing nothing", false]];
+    const cases = records.flatMap((record) => returns.flatMap((back) => moments.map((moment) => [record[0], back[0], moment[0], record[1], back, moment[1]] as const)));
+
+    it.each(cases)("%s, app %s, %s: it is told that a more complete one was kept", async (_record, how, _moment, record, [, leave, comeBack], knows) => {
+      await record();
+      const other = new OtherDevice(server, matchId).fromScratch().recordSets([6]);
+      await other.takeScoring();
+      if (knows) {
+        d.platform.foreground();
+        await sleep(100);
+      }
+      await leave();
+      // The replacement was cut, and goes through later.
+      await other.takeScoring();
+      await other.replace();
+      await sleep(50);
+      await comeBack();
+      d.goOnline();
+      await until("lost");
+      const noted = async () => (await d.manager.tracked.entry(matchId))?.replaced === true;
+      // Back in the foreground, it finds out without the page asking.
+      if (knows && how === "left open") await waitFor(noted, { message: "noted", timeoutMs: 2000 });
+      await waitFor(() => d.manager.wasReplaced(matchId), { message: "told", timeoutMs: 2000 });
+      expect(await noted(), "for the page, and when the app is opened again").toBe(true);
+    });
+  });
+
+  describe("on the device that gives way as it settles", () => {
+    it("isn't told that its record was replaced when the other one only undid a point and went on", async () => {
+      await d.scoreMatch(matchId);
+      const [setId] = await d.recordSets(matchId, [3]);
+      await d.settle(matchId);
+      d.goOffline();
+      await d.db.events.insert(anEvent(matchId, setId) as any);
+      await until("pending-force");
+      const other = new OtherDevice(server, matchId).adopt();
+      await other.takeScoring();
+      const undone = live("score_points").at(-1)!;
+      server.seed("score_points", { ...undone, _deleted: true, updated_at: new Date(Date.now() + 1000).toISOString() });
+      const at = other.rows.score_points.findIndex((point) => point.id === undone.id);
+      other.rows.score_points.splice(at, 1);
+      for (let n = 0; n < 2; n++) {
+        await other.scoreOnline();
+        other.adopt();
+      }
+      d.goOnline();
+      await until("lost");
+      await waitFor(async () => (await pointsHere()).length === 4, { message: "the points it shows" });
+      expect(await d.manager.wasReplaced(matchId)).toBe(false);
+    });
+
+    it("is still told when the app closed as the other record was coming in", async () => {
+      await d.scoreMatch(matchId);
+      const [setId] = await d.recordSets(matchId, [2]);
+      await d.settle(matchId);
+      d.goOffline();
+      await d.recordRally(matchId, setId, 3);
+      await until("pending-force");
+      const other = new OtherDevice(server, matchId).fromScratch().recordSets([6]);
+      await other.takeScoring();
+      await other.replace();
+      // The points are written, and the end of the settlement never comes.
+      const { tracked } = d.manager;
+      const setClaim = tracked.setClaim.bind(tracked);
+      const cut = vi.spyOn(tracked, "setClaim").mockImplementation(async (id, claim, ...rest) => {
+        if (claim === "lost") throw new Error("closed");
+        return setClaim(id, claim, ...rest);
+      });
+      d.goOnline();
+      await waitFor(() => cut.mock.calls.some(([, claim]) => claim === "lost"), { message: "the end of the settlement cut" });
+      expect(await claimOf()).toBe("settling");
+      await d.restart();
+      await signIn();
+      await until("lost");
+      expect(await d.manager.wasReplaced(matchId)).toBe(true);
+    });
+  });
+
   describe("two devices that both take scoring", () => {
     it("can't do it for ever: after a few times over one record, the person is asked", async () => {
       await recordOffline([5]);
@@ -670,15 +853,52 @@ describe("a record that replaces another one", () => {
       expect((await d.manager.tracked.entry(matchId))?.lostTo).toBeNull();
     });
 
+    // The server names this device, which never heard of it; then a person takes scoring back on the other one.
+    it.each([false, true])("counts the times whose answer was lost (app opened again each time: %s)", async (reopened) => {
+      await recordOffline([5]);
+      const other = await otherRecord([3]);
+      let taken = 0;
+      server.onRpc = (name, _, deviceId) => {
+        if (name !== "claim_match_scorer" || deviceId !== "device-a" || holder() !== "device-a") return;
+        taken += 1;
+        d.goOffline();
+      };
+      for (let times = 1; times <= 5; times++) {
+        server.loseNextResponse("rpc:claim_match_scorer");
+        d.goOnline();
+        await waitFor(() => !d.online, { message: `taken ${times} times`, timeoutMs: 700 }).catch(() => undefined);
+        d.goOffline();
+        server.clearFaults();
+        await other.takeScoring();
+        if (!reopened) continue;
+        await d.restart();
+        await signIn();
+      }
+      d.goOnline();
+      await waitFor(async () => !!(await d.manager.tracked.entry(matchId))?.lostTo, { message: "left to the person" });
+      expect(taken).toBe(3);
+      expect(holder()).toBe("device-b");
+      expect(await pointsHere()).toHaveLength(5);
+    });
+
+    it("doesn't count a request that never reached the server", async () => {
+      await recordOffline([5]);
+      await otherRecord([3]);
+      server.failNextOn("rpc:claim_match_scorer", ...Array<Fault>(6).fill("network"));
+      d.goOnline();
+      await finishes([5]);
+      expect((await d.manager.tracked.entry(matchId))?.tookOver).toMatchObject({ times: 1 });
+    });
+
     it("may do it again once the other record went further", async () => {
       await recordOffline([5]);
       const other = await otherRecord([3]);
-      for (let times = 1; times <= 3; times++) await d.manager.tracked.tookOver(matchId, { won: false, rallies: 3 });
+      for (let times = 1; times <= 3; times++) await d.manager.tracked.takingOver(matchId, { won: false, rallies: 3 }, `claim ${times}`);
       d.goOnline();
       await holdsFor(() => holder() === "device-b", 300, "left to the person");
       await other.scoreOnline();
       await finishes([5]);
-      expect((await d.manager.tracked.entry(matchId))?.tookOver).toEqual({ record: { won: false, rallies: 4 }, times: 1 });
+      expect((await d.manager.tracked.entry(matchId))?.tookOver).toMatchObject({ record: { won: false, rallies: 4 }, times: 1 });
     });
   });
 
