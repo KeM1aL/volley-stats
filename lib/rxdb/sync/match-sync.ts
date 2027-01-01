@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { RxReplicationState } from "rxdb/plugins/replication";
 import { exhaustMap, filter, from, merge, Subject, type Subscription } from "rxjs";
 import type { LocalDatabase } from "../collections";
-import { createPushGate, type ClaimCheck } from "./dependencies";
+import { createPushGate, createRowFollower, type ClaimCheck } from "./dependencies";
 import { matchIdOf, type PendingChanges } from "./pending-changes";
 import { replicateSupabase } from "./replication";
 import { MATCH_COLLECTIONS, type MatchCollectionName, type PushReporter, type SupabaseCheckpoint } from "./types";
@@ -14,6 +14,8 @@ export interface MatchSyncDeps {
   deviceId: string;
   userId: string;
   claim: ClaimCheck;
+  /** Whether what `claim` answered still holds, by what is stored on the device: another tab may have changed it. */
+  stillHolds: ClaimCheck;
   /** Called with rows of the server before they enter the match on this device; throws while they must not. */
   pullGate(matchId: string, table: MatchCollectionName, rows: Record<string, any>[]): Promise<void>;
   onOtherScorer(matchId: string): Promise<void>;
@@ -26,6 +28,8 @@ export interface MatchSyncDeps {
 export const matchReplicationIdentifier = (table: MatchCollectionName, matchId: string): string =>
   `sync2_${table}_match_${matchId}`;
 
+const versionOf = (table: MatchCollectionName, doc: { id: string; updated_at?: string }): string => `${table} ${doc.id} ${doc.updated_at}`;
+
 /** The five replications of one match (pull its rows, push this device's changes to them). */
 export class MatchSync {
   private readonly states = new Map<MatchCollectionName, RxReplicationState<any, SupabaseCheckpoint>>();
@@ -33,6 +37,8 @@ export class MatchSync {
   /** Per table: the settle check scheduled for when a kept pending entry passes its grace. */
   private readonly settleTimers = new Map<MatchCollectionName, ReturnType<typeof setTimeout>>();
   private cancelled = false;
+  /** The versions refused, or given up, in a batch still going out: RxDB says of every row of a batch that it was sent. */
+  private readonly notSent = new Set<string>();
 
   constructor(
     readonly matchId: string,
@@ -55,12 +61,23 @@ export class MatchSync {
         pull: {
           queryBuilder: (query) => query.eq(field, this.matchId),
           gate: (rows) => this.deps.pullGate(this.matchId, table, rows),
-          refused: (ids) => this.deps.pending.refusedAmong(table, ids),
+          refused: (ids) => this.deps.pending.listedAmong(table, ids, "rejected"),
         },
         push: {
           // Each match's replication only pushes that match's rows.
           modifier: (doc) => (matchIdOf(table, doc) === this.matchId ? doc : null),
-          gate: createPushGate({ table, matchId: this.matchId, pending: this.deps.pending, claim: this.deps.claim }),
+          gate: {
+            ...createPushGate({ table, matchId: this.matchId, pending: this.deps.pending, claim: this.deps.claim }),
+            follow: createRowFollower({
+              table,
+              matchId: this.matchId,
+              collection: this.deps.db[table] as any,
+              pending: this.deps.pending,
+              claim: this.deps.claim,
+              stillHolds: this.deps.stillHolds,
+              isStopped: () => this.cancelled,
+            }),
+          },
           reporter: this.reporter(table),
         },
       });
@@ -68,6 +85,7 @@ export class MatchSync {
       const settleAgain = new Subject<void>();
       this.subscriptions.push(
         state.sent$.subscribe((doc) => {
+          if (this.notSent.delete(versionOf(table, doc as any))) return;
           this.deps.pending.onSent(table, doc as any).catch((error) => this.warn(table, "could not clear the pending entry", error));
         }),
         // Idle, or a kept entry's grace just ended (no replication activity may follow to trigger a check).
@@ -157,6 +175,7 @@ export class MatchSync {
     const { pending, onOtherScorer, onUnreachable } = this.deps;
     return {
       rejected: (doc, error, opts) => pending.reject(table, doc, error, opts),
+      notSent: (doc) => void this.notSent.add(versionOf(table, doc as any)),
       otherScorer: () => onOtherScorer(this.matchId),
       unreachable: () => onUnreachable(this.matchId),
       temporaryFailure: (doc) => pending.recordAttempt(table, doc),

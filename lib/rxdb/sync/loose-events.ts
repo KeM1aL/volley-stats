@@ -11,22 +11,25 @@ import { toDocState } from "./replication-meta";
 /**
  * Sends the unsent comments and events of the match that belong to no set, whoever scores it: they are kept from both
  * devices whichever record is. Without `x-device-id`, which the server only accepts from the scoring device. Throws
- * when the server can't be reached; one it refuses keeps its entry, with the reason.
+ * when the server can't be reached; one it refuses keeps its entry, with the reason. `checkSession` throws without this
+ * account's session. It is asked, and the event read, just before each one leaves: the one before may have taken long.
  */
 export async function sendLooseEvents(
   db: LocalDatabase,
   client: SupabaseClient<any>,
   pending: PendingChanges,
-  matchId: string
+  matchId: string,
+  checkSession: () => Promise<void>
 ): Promise<void> {
-  const entries = (await pending.ofMatch(matchId)).filter((entry) => entry.table_name === "events");
-  if (entries.length === 0) return;
-  const rows = await db.events.storageInstance.findDocumentsById(entries.map((entry) => entry.doc_id), false);
-  for (const row of rows) {
-    if (row.set_id) continue;
+  const found = (await pending.ofMatch(matchId)).filter((entry) => entry.table_name === "events");
+  for (const { id, doc_id } of found) {
+    await checkSession();
+    const entries = await pending.collection.storageInstance.findDocumentsById([id], false);
+    const [row] = entries.length > 0 ? await db.events.storageInstance.findDocumentsById([doc_id], false) : [];
+    if (!row || row.set_id) continue;
     const refused = await send(client, row);
     if (refused) await pending.reject("events", row, refused, { neverUploaded: true });
-    else await pending.removeUnchanged(entries.filter((entry) => entry.doc_id === row.id));
+    else await pending.removeUnchanged(entries);
   }
 }
 

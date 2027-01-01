@@ -360,9 +360,10 @@ export class PendingChanges {
     return stored.filter((entry) => entry.status === status);
   }
 
-  /** Which of these rows the server refused, and nobody decided about yet. */
-  async refusedAmong(table: MatchCollectionName, docIds: string[]): Promise<Set<string>> {
-    const entries = await this.withStatus(docIds.map((docId) => pendingId(table, docId)), "rejected");
+  /** Which of these rows have an entry (with this status), read from storage like `withStatus`. */
+  async listedAmong(table: MatchCollectionName, docIds: string[], status?: PendingStatus): Promise<Set<string>> {
+    const ids = docIds.map((docId) => pendingId(table, docId));
+    const entries = status ? await this.withStatus(ids, status) : await this.collection.storageInstance.findDocumentsById(ids, false);
     return new Set(entries.map((entry) => entry.doc_id));
   }
 

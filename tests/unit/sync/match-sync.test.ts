@@ -48,6 +48,7 @@ describe("MatchSync", () => {
       deviceId: "device-a",
       userId: "user-1",
       claim: async () => true,
+      stillHolds: async () => true,
       pullGate: async () => {},
       onOtherScorer: async () => {},
       onUnreachable: async () => {},

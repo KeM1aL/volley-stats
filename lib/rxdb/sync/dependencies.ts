@@ -1,6 +1,8 @@
-import type { WithDeleted } from "rxdb";
+import type { RxCollection, WithDeleted } from "rxdb";
+import { docsEqual } from "./conflict-handler";
 import type { ParentRef, PendingChanges } from "./pending-changes";
-import type { GateDecision, MatchCollectionName, PushGate } from "./types";
+import { toDocState } from "./replication-meta";
+import type { GateDecision, MatchCollectionName, PushGate, RowFollower } from "./types";
 
 /**
  * Foreign keys between match tables (spec, "Verification findings").
@@ -71,5 +73,43 @@ export function createPushGate({ table, matchId, pending, claim, waitMs = PARENT
           };
       }
     },
+  };
+}
+
+export interface RowFollowerOptions {
+  table: MatchCollectionName;
+  matchId: string;
+  collection: RxCollection<any>;
+  pending: PendingChanges;
+  claim: ClaimCheck;
+  /** Whether what `claim` answered still holds. */
+  stillHolds: ClaimCheck;
+  /** The match's replications were stopped: nothing of the batch they were sending goes any more. */
+  isStopped: () => boolean;
+}
+
+/**
+ * A row goes as long as it has an entry. Once a person gave it up, in this tab or another one, its entry is gone and
+ * another version is stored. All of it is read from storage: a tab that slept hasn't heard of the other ones yet.
+ */
+export function createRowFollower({ table, matchId, collection, pending, claim, stillHolds, isStopped }: RowFollowerOptions): NonNullable<PushGate["follow"]> {
+  return async (docs) => {
+    const unsent = await pending.listedAmong(table, docs.map((doc) => doc.id));
+    const look: RowFollower = async (doc) => {
+      const holds = await stillHolds(matchId);
+      const isUnsent = (await pending.listedAmong(table, [doc.id])).size > 0;
+      const [stored] = isUnsent ? [] : await collection.storageInstance.findDocumentsById([doc.id], true);
+      if (isStopped()) return "wait";
+      if (isUnsent) return holds ? "send" : "wait";
+      if (!stored || !docsEqual(toDocState(stored), doc)) return "given-up";
+      // Without an entry from the start, it is a copy of the server's whose download was cut. With one until now, either it
+      // was sent, or it is being given up: the entries go first.
+      return unsent.has(doc.id) || !holds ? "wait" : "send";
+    };
+    return async (doc) => {
+      const first = await look(doc);
+      // Asked again at once: the next try of the batch is some seconds away.
+      return first === "wait" && !isStopped() && (await claim(matchId)) ? look(doc) : first;
+    };
   };
 }

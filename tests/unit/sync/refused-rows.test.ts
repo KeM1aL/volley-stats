@@ -186,6 +186,29 @@ describe("a refused change", () => {
     expect(server.row("sets", set.id)!.home_score).toBe(6);
   });
 
+  it("a new row sent again with Retry while its batch is still going out reaches the server", async () => {
+    server.denyWrites("score_points", (row) => row.point_number === 3);
+    d.goOffline();
+    const refused = await d.recordRally(matchId, ids.sets, 3);
+    const behind = await d.recordRally(matchId, ids.sets, 4);
+    server.hang("score_points", (request) => {
+      const query = request as unknown as FakeQuery;
+      return query.op === "insert" && query.sentRows()[0].id === behind.point.id;
+    });
+    // Both in one batch.
+    await d.restart();
+    d.goOnline();
+    await d.signIn();
+    await waitFor(async () => (await rejected("score_points")) === 1 && server.hungCount > 0, { message: "refused, the next one on its way" });
+    server.allowWrites("score_points");
+    expect(await d.manager.retryRejected(matchId)).toBe(1);
+    server.releaseHung();
+    await d.settle(matchId);
+    expect(await d.pending.count({ matchId })).toBe(0);
+    expect(server.row("score_points", refused.point.id)).toBeDefined();
+    expect(server.row("score_points", behind.point.id)).toBeDefined();
+  });
+
   it("an update that is not refused is still sent, in the same batch and after", async () => {
     server.denyWrites("score_points", (row) => row.id === ids.score_points);
     await change("score_points", "changed");

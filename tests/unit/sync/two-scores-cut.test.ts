@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { aPlayerStat, aScorePoint, evenScore } from "../helpers/fixtures";
+import { claimMatchScorer } from "@/lib/rxdb/sync/scorer-claim";
+import { aPlayerStat, aScorePoint, evenScore, USER_ID } from "../helpers/fixtures";
 import { OtherDevice } from "../helpers/other-device";
 import { sleep, waitFor } from "../helpers/wait";
 import { setupTwoScores } from "./two-scores-helpers";
@@ -102,7 +103,8 @@ describe("the server could not be reached for a moment", () => {
     t.server.hang("score_points", (query: any) => isExitCheck(query) && !held && (held = true));
     await t.d.recordRally(t.matchId, setId, 4);
     await waitFor(() => t.server.hungCount > 0, { message: "the check" });
-    await t.d.manager.claimMatch(t.matchId);
+    // In the window of an older version of the app, which hasn't noted it yet: only the server knows.
+    await claimMatchScorer(t.server.client({ userId: USER_ID }) as any, { matchId: t.matchId, deviceId: "device-a", label: "old", force: true });
     expect(t.claims()).toBe(1);
     t.server.releaseHung();
     await t.d.settle(t.matchId);

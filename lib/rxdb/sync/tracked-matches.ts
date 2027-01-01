@@ -1,3 +1,5 @@
+import type { RxDatabase } from "rxdb";
+import { getLocalDocStateByParent } from "rxdb/plugins/local-documents";
 import { map, type Observable } from "rxjs";
 import type { LocalDatabase } from "../collections";
 import { modifyLocal } from "../local-doc";
@@ -74,6 +76,13 @@ export class TrackedMatches {
 
   async entry(matchId: string): Promise<TrackedMatch | null> {
     return (await this.get())[matchId] ?? null;
+  }
+
+  /** The same, read from storage: a tab that slept, or is a moment behind, only has an older one in memory. */
+  async storedEntry(matchId: string): Promise<TrackedMatch | null> {
+    const { storageInstance } = await getLocalDocStateByParent(this.db as unknown as RxDatabase);
+    const [stored] = await storageInstance.findDocumentsById([DOC_ID], false);
+    return (stored?.data as TrackedDoc | undefined)?.matches[matchId] ?? null;
   }
 
   track(matchId: string, userId: string, now: string = new Date().toISOString()): Promise<void> {

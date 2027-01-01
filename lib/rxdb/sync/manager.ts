@@ -199,6 +199,8 @@ export class SyncManager {
   private readonly askingHolder = new Map<string, Promise<ScorerInfo>>();
   /** Whether the rows of a match may leave (mayLeave): what the server answered, until another device may have scored. */
   private readonly exits = new Map<string, Exit>();
+  /** The tracked matches as this tab last heard of them: what `exits` takes into account. */
+  private heard: TrackedMatchMap = {};
   private readonly deviceId: Promise<string>;
   /** Set by destroy(): nothing starts afterwards, and a pending syncMatch resolves false. */
   private readonly destroyed$ = new BehaviorSubject(false);
@@ -819,8 +821,7 @@ export class SyncManager {
   private async sendLooseEvents(matchId: string): Promise<void> {
     const { db, client } = this.options;
     if (!(await this.isOwn(matchId))) return;
-    await this.checkSession();
-    await sendLooseEvents(db, client, this.pendingChanges, matchId);
+    await sendLooseEvents(db, client, this.pendingChanges, matchId, () => this.checkSession());
   }
 
   /**
@@ -981,6 +982,9 @@ export class SyncManager {
     await this.reference.start(user);
     // Subscribed first: the upgrade and the pruning are best effort and must not keep matches from replicating.
     this.trackedSubscription = this.tracked.get$().subscribe((matches) => {
+      this.heard = matches;
+      // Another tab may have asked for scoring, one with an older version of the app too, which notes it in no other way.
+      for (const exit of this.exits.values()) exit.inDoubt = true;
       void this.enqueue(() => this.reconcile(matches));
     });
     try {
@@ -1054,6 +1058,7 @@ export class SyncManager {
         deviceId,
         userId: user.id,
         claim: this.claimCheck,
+        stillHolds: this.stillHolds,
         pullGate: this.pullGate,
         onOtherScorer: (id) => this.onOtherScorer(id),
         onUnreachable: (id) => {
@@ -1118,6 +1123,19 @@ export class SyncManager {
     // Refused: the server has no match this person may score. Each row is then refused with its reason.
     const mayGo = outcome === "refused" || (outcome === "settled" && [null, "held"].includes(await claimNow()));
     return mayGo && this.mayLeave(matchId);
+  };
+
+  /**
+   * Whether the gate's answer still holds, just before a row leaves. Not with an answer in doubt, nor when another tab
+   * changed something of the match that this one, asleep until now, hasn't heard of.
+   */
+  private readonly stillHolds: ClaimCheck = async (matchId) => {
+    const entry = await this.tracked.storedEntry(matchId);
+    if (!entry || !isOwnedBy(entry, this.userId) || !isReplicated(entry)) return false;
+    const exit = this.exits.get(matchId);
+    // Forgotten since (the app came back), unless nothing was asked, nothing being unsent.
+    if (exit ? exit.inDoubt : await hasUnsent(this.options.db, this.pendingChanges, matchId)) return false;
+    return JSON.stringify(entry) === JSON.stringify(this.heard[matchId]);
   };
 
   /**

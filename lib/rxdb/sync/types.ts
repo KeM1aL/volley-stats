@@ -36,10 +36,21 @@ export type GateDecision =
 
 export interface PushGate {
   check(doc: WithDeleted<any>): Promise<GateDecision>;
+  /** Called with the rows of a batch before the first one is checked. */
+  follow?(docs: WithDeleted<any>[]): Promise<RowFollower>;
 }
+
+/**
+ * Whether a row that was allowed to leave still has to, asked last of all before each request that writes it: an answer
+ * may have been slow, or the tab asleep. "given-up": this version isn't this device's any more, a person chose so.
+ * "wait": the replication was stopped, or nothing tells yet.
+ */
+export type RowFollower = (doc: WithDeleted<any>) => Promise<"send" | "wait" | "given-up">;
 
 export interface PushReporter {
   rejected(doc: WithDeleted<any>, error: ClassifiedError, opts: { neverUploaded: boolean }): Promise<void>;
+  /** This version was refused for good, or given up: the server doesn't have it, whatever `sent$` says of it next. */
+  notSent?(doc: WithDeleted<any>): void;
   /** The server refused a row because another device scores the match. The row waits, and is sent again if it doesn't. */
   otherScorer(): Promise<void>;
   /** The server couldn't be reached, or there is no session to reach it with: nobody can tell who scores the match. */

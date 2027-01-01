@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { RxReplicationState } from "rxdb/plugins/replication";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
 import { replicateSupabase } from "@/lib/rxdb/sync/replication";
-import type { PushGate, PushReporter } from "@/lib/rxdb/sync/types";
-import type { FakeSupabaseServer } from "../fakes/fake-supabase";
+import { readAssumedStates } from "@/lib/rxdb/sync/replication-meta";
+import type { PushGate, PushReporter, RowFollower } from "@/lib/rxdb/sync/types";
+import type { FakeQuery, FakeSupabaseServer } from "../fakes/fake-supabase";
 import { createTestDb } from "../helpers/test-db";
 import { createFakeServer } from "../helpers/server";
 import { aSet, seedServerMatch, seedTeams } from "../helpers/fixtures";
@@ -268,6 +269,77 @@ describe("replicateSupabase", () => {
     await state.awaitInSync();
     expect(calls.rejected).toEqual([{ id: upgraded.id, code: "rls", neverUploaded: true }]);
     expect((await db.sets.findOne(upgraded.id).exec())!.home_score).toBe(7);
+  });
+
+  describe("a row that was allowed to leave, then isn't any more", () => {
+    const writes = () => server.log.filter((entry) => entry.table === "sets" && ["insert", "update"].includes(entry.op));
+    const gate = (follower: RowFollower): PushGate => ({ check: async () => ({ kind: "send" }), follow: async () => follower });
+
+    it("doesn't go without the session, lost while the gate was asked", async () => {
+      await setup();
+      const check = async () => {
+        signedIn = false;
+        return { kind: "send" } as const;
+      };
+      const { reporter, calls } = recordingReporter();
+      const state = replicate("sets", { gate: { check }, reporter });
+      await state.awaitInitialReplication();
+      await db.sets.insert(aSet(matchId) as any);
+      await waitFor(() => calls.unreachable > 1, { message: "no session" });
+      expect(writes()).toEqual([]);
+      expect(calls.rejected).toEqual([]);
+    });
+
+    it("isn't inserted when it was given up while the server was asked what it has", async () => {
+      await setup();
+      const set = aSet(matchId);
+      let isGivenUp = false;
+      const { reporter } = recordingReporter(new Set([set.id]));
+      const state = replicate("sets", { gate: gate(async () => (isGivenUp ? "given-up" : "send")), reporter });
+      await state.awaitInitialReplication();
+      await db.sets.insert(set as any);
+      await waitFor(() => !!server.row("sets", set.id), { message: "uploaded" });
+      await state.awaitInSync();
+      // The server lost it, and the next change finds no row.
+      (server as any).tables.get("sets").delete(set.id);
+      server.hang("sets", (query) => (query as FakeQuery).op === "select" && query.ids().includes(set.id));
+      await db.sets.findOne(set.id).update({ $set: { home_score: 3 } });
+      await waitFor(() => server.hungCount > 0, { message: "the question" });
+      isGivenUp = true;
+      server.releaseHung();
+      await state.awaitInSync();
+      expect(server.row("sets", set.id)).toBeUndefined();
+    });
+
+    it("isn't noted as the server's, nor counted as an attempt, once given up", async () => {
+      await setup();
+      const set = aSet(matchId, { home_score: 1 });
+      let answer: Awaited<ReturnType<RowFollower>> = "send";
+      const { reporter, calls } = recordingReporter();
+      const state = replicate("sets", { gate: gate(async () => answer), reporter });
+      await state.awaitInitialReplication();
+      await db.sets.insert(set as any);
+      await waitFor(() => !!server.row("sets", set.id), { message: "uploaded" });
+      await state.awaitInSync();
+      const known = async () => (await readAssumedStates(db, db.sets as any, "test_sets", [set.id])).get(set.id)?.home_score;
+      expect(await known()).toBe(1);
+      answer = "given-up";
+      await db.sets.findOne(set.id).update({ $set: { home_score: 2 } });
+      await state.awaitInSync();
+      expect(await known()).toBe(1);
+      expect(server.row("sets", set.id)!.home_score).toBe(1);
+
+      answer = "send";
+      server.denyWrites("sets", () => true, { status: 400, code: "54000" });
+      server.hang("sets", (query) => (query as FakeQuery).op === "update");
+      await db.sets.findOne(set.id).update({ $set: { home_score: 3 } });
+      await waitFor(() => server.hungCount > 0, { message: "the change" });
+      answer = "given-up";
+      server.releaseHung();
+      await state.awaitInSync();
+      expect(calls.attempts).toEqual([]);
+      expect(calls.rejected).toEqual([]);
+    });
   });
 
   it("holds back rows the gate says must wait, without sending them", async () => {

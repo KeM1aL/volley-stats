@@ -13,7 +13,7 @@ import { copiesOfServer, docsEqual, updatedAtMicros } from "./conflict-handler";
 import { classifyPushError, countsTowardsAttemptLimit, MAX_TEMPORARY_ATTEMPTS, type ClassifiedError, type PostgrestLikeError } from "./errors";
 import { addDocEqualityToQuery, hasSession, POSTGRES_INSERT_CONFLICT_CODE, toLocalRow } from "./helper";
 import { keepAssumedState, toDocState } from "./replication-meta";
-import type { SupabaseCheckpoint, SupabaseReplicationOptions } from "./types";
+import type { RowFollower, SupabaseCheckpoint, SupabaseReplicationOptions } from "./types";
 
 /** Server-only checkpoint column, set by a trigger (spec section 1). */
 export const MODIFIED_FIELD = "_modified";
@@ -39,6 +39,8 @@ const WRITE_REFUSED_CODES = new Set(["42501", "P0001"]);
 type WriteOutcome =
   | { kind: "ok" }
   | { kind: "conflict"; master: WithDeleted<any> }
+  | { kind: "wait" }
+  | { kind: "given-up" }
   | { kind: "error"; error: PostgrestLikeError; status: number; phase: "insert" | "update" };
 
 type FetchOutcome = { doc: WithDeleted<any> | null } | { error: PostgrestLikeError; status: number };
@@ -69,7 +71,17 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     return { doc: data && data.length === 1 ? toLocalRow(collection, data[0]) : null };
   }
 
-  async function insert(doc: WithDeleted<any>): Promise<WriteOutcome> {
+  /** Asked last of all before each request that writes: null when the row may go. */
+  async function heldBack(doc: WithDeleted<any>, follower: RowFollower): Promise<WriteOutcome | null> {
+    // First: a session that has to be renewed takes its time.
+    if (!(await hasSession(client, options.userId))) return { kind: "error", error: NO_SESSION, status: 401, phase: "update" };
+    const kind = await follower(doc);
+    return kind === "send" ? null : { kind };
+  }
+
+  async function insert(doc: WithDeleted<any>, follower: RowFollower): Promise<WriteOutcome> {
+    const held = await heldBack(doc, follower);
+    if (held) return held;
     const { error, status } = await withDevice(client.from(tableName).insert(doc));
     if (!error) return { kind: "ok" };
     if (WRITE_REFUSED_CODES.has(error.code ?? "") && !(await options.push?.reporter?.createdHere(doc[primaryPath]))) {
@@ -93,7 +105,9 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     return { kind: "conflict", master: found.doc };
   }
 
-  async function update(doc: WithDeleted<any>, assumed: WithDeleted<any>): Promise<WriteOutcome> {
+  async function update(doc: WithDeleted<any>, assumed: WithDeleted<any>, follower: RowFollower): Promise<WriteOutcome> {
+    const held = await heldBack(doc, follower);
+    if (held) return held;
     const id = doc[primaryPath] as string;
     const row: Record<string, unknown> = flatClone(doc);
     delete row[MODIFIED_FIELD];
@@ -117,7 +131,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
       // the row may just be hidden from the anon role. Wait for the session instead of deciding.
       if (!(await hasSession(client, options.userId))) return { kind: "error", error: NO_SESSION, status: 401, phase: "update" };
       // Never accepted by the server (rejected insert being retried): insert it.
-      if (await options.push?.reporter?.neverUploaded(id)) return insert(doc);
+      if (await options.push?.reporter?.neverUploaded(id)) return insert(doc, follower);
       // Deleted on the server: never re-create it silently.
       return { kind: "error", error: { code: "row_missing", message: "row_missing" }, status: 404, phase: "update" };
     }
@@ -206,12 +220,17 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
           }
           const conflicts: WithDeleted<any>[] = [];
           const retryReasons: string[] = [];
-          // The server doesn't have a refused version, so it must not be noted as known: the next pull would replace it.
-          const reject = async (row: RxReplicationWriteToMasterRow<any>, error: ClassifiedError, neverUploaded: boolean) => {
-            const doc = row.newDocumentState as WithDeleted<any>;
-            if (row.assumedMasterState && state.metaInstance) await keepAssumedState(state.metaInstance, doc[primaryPath]);
-            await reporter?.rejected(doc, error, { neverUploaded });
+          const follower: RowFollower = (await gate?.follow?.(rows.map((row) => row.newDocumentState))) ?? (async () => "send");
+          // The server doesn't have this version, so it must not be noted as known: the next pull would replace it.
+          const close = async (doc: WithDeleted<any>) => {
+            if (state.metaInstance) await keepAssumedState(state.metaInstance, doc[primaryPath]);
+            reporter?.notSent?.(doc);
             settled.set(doc[primaryPath], JSON.stringify(doc));
+          };
+          const reject = async (doc: WithDeleted<any>, error: ClassifiedError, neverUploaded: boolean) => {
+            // Given up while the answer was on its way: it isn't to be tried again.
+            if ((await follower(doc)) !== "given-up") await reporter?.rejected(doc, error, { neverUploaded });
+            await close(doc);
           };
 
           for (const row of rows) {
@@ -227,17 +246,25 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               break;
             }
             if (decision.kind === "reject") {
-              await reject(row, decision.error, !row.assumedMasterState);
+              await reject(doc, decision.error, !row.assumedMasterState);
               continue;
             }
 
             const outcome = row.assumedMasterState
-              ? await update(doc, row.assumedMasterState as WithDeleted<any>)
-              : await insert(doc);
+              ? await update(doc, row.assumedMasterState as WithDeleted<any>, follower)
+              : await insert(doc, follower);
             if (outcome.kind === "ok") {
               uploaded.set(id, { step: ++step, doc });
               settled.set(id, docState);
               continue;
+            }
+            if (outcome.kind === "given-up") {
+              await close(doc);
+              continue;
+            }
+            if (outcome.kind === "wait") {
+              retryReasons.push(`${id}: stopped, or being given up`);
+              break;
             }
             if (outcome.kind === "conflict") {
               conflicts.push(outcome.master);
@@ -252,14 +279,14 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               break;
             }
             if (classified.kind === "permanent") {
-              await reject(row, classified, outcome.phase === "insert");
+              await reject(doc, classified, outcome.phase === "insert");
               continue;
             }
-            if (reporter && countsTowardsAttemptLimit(classified.code)) {
+            if (reporter && countsTowardsAttemptLimit(classified.code) && (await follower(doc)) !== "given-up") {
               const attempts = await reporter.temporaryFailure(doc, classified);
               if (attempts >= MAX_TEMPORARY_ATTEMPTS) {
                 const error = { kind: "permanent", code: "too_many_attempts", params: { last: classified.code } } as const;
-                await reject(row, error, outcome.phase === "insert");
+                await reject(doc, error, outcome.phase === "insert");
                 continue;
               }
             }
