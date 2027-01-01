@@ -254,7 +254,7 @@ export class FakeSupabaseServer {
   private readonly writeFaults: Fault[] = [];
   private readonly tableFaults = new Map<string, Fault[]>();
   private readonly lostResponses = new Map<string, number>();
-  private readonly writeDenials = new Map<string, (row: Row) => boolean>();
+  private readonly writeDenials = new Map<string, { predicate: (row: Row) => boolean; status: number; code: string }>();
   private readonly updateHidden = new Map<string, HiddenRows>();
   private readonly ignored = new Map<string, (row: Row) => boolean>();
   private readonly triggers = new Map<string, (row: Row) => Row>();
@@ -343,8 +343,13 @@ export class FakeSupabaseServer {
   loseNextResponse(table: string, count = 1): void {
     this.lostResponses.set(table, (this.lostResponses.get(table) ?? 0) + count);
   }
-  denyWrites(table: string, predicate: (row: Row) => boolean): void {
-    this.writeDenials.set(table, predicate);
+  /** Refuses the writes of these rows: a policy unless told otherwise (a check, an error the app doesn't know). */
+  denyWrites(table: string, predicate: (row: Row) => boolean, { status, code } = { status: 403, code: "42501" }): void {
+    this.writeDenials.set(table, { predicate, status, code });
+  }
+  private denial(table: string, row: Row): FakeResponse | null {
+    const denial = this.writeDenials.get(table);
+    return denial?.predicate(row) ? fail(denial.status, denial.code, `write refused on table "${table}"`) : null;
   }
   allowWrites(table: string): void {
     this.writeDenials.delete(table);
@@ -509,9 +514,8 @@ export class FakeSupabaseServer {
       // BEFORE INSERT triggers and the INSERT policies come before the unique check.
       const scorerFault = this.checkScorer(query.table, input, undefined, deviceId);
       if (scorerFault) return scorerFault;
-      if (this.writeDenials.get(query.table)?.(input)) {
-        return fail(403, "42501", `new row violates row-level security policy for table "${query.table}"`);
-      }
+      const denied = this.denial(query.table, input);
+      if (denied) return denied;
       if (table.has(input.id)) {
         return fail(409, "23505", "duplicate key value violates unique constraint", `Key (id)=(${input.id}) already exists.`);
       }
@@ -542,9 +546,8 @@ export class FakeSupabaseServer {
     for (const { previous, next } of changes) {
       const scorerFault = this.checkScorer(query.table, next, previous, deviceId);
       if (scorerFault) return scorerFault;
-      if (this.writeDenials.get(query.table)?.(next)) {
-        return fail(403, "42501", `new row violates row-level security policy for table "${query.table}"`);
-      }
+      const denied = this.denial(query.table, next);
+      if (denied) return denied;
       // Postgres checks a foreign key only when its column is part of the UPDATE.
       const fkFault = this.checkForeignKeys(query.table, next, patched);
       if (fkFault) return fkFault;
@@ -617,7 +620,7 @@ export class FakeSupabaseServer {
           mayRead: (table, row) => !(this.updateHidden.get(table)?.unreadable && this.updateHidden.get(table)!.predicate(row)),
           mayUpdate: (table, row) => !this.updateHidden.get(table)?.predicate(row) && !this.ignored.get(table)?.(row),
           check: (table, row, columns) => {
-            if (this.writeDenials.get(table)?.(row)) throw new FunctionError("42501", `new row violates row-level security policy for table "${table}"`);
+            if (this.writeDenials.get(table)?.predicate(row)) throw new FunctionError("42501", `new row violates row-level security policy for table "${table}"`);
             const error = this.checkForeignKeys(table, row, columns)?.error;
             if (error) throw new FunctionError(error.code, error.message, error.details);
           },

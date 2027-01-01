@@ -61,6 +61,24 @@ async function withMetaInstance<T>(
   }
 }
 
+/**
+ * For a running replication: writes again, unchanged, what is known of the server's version of this row. RxDB notes
+ * every row a push doesn't return as a conflict as the server's version, a refused one too; it prepared that note
+ * before the push, from the revision replaced here, so its write fails and is skipped (persistToMaster).
+ */
+export async function keepAssumedState(instance: RxStorageInstance<RxStorageReplicationMeta<any, any>, any, any>, docId: string): Promise<void> {
+  const id = getComposedPrimaryKeyOfDocumentData(instance.schema, { itemId: docId, isCheckpoint: "0" });
+  const [previous] = await instance.findDocumentsById([id], true);
+  if (!previous) return;
+  const document = flatCloneDocWithMeta(previous);
+  document._meta.lwt = now();
+  document._rev = createRevision("refused", previous);
+  const { error } = await instance.bulkWrite([{ previous, document }], "sync-keep-assumed-state");
+  // Written meanwhile by a pull: RxDB's note fails just the same.
+  const failed = error.find((writeError) => writeError.status !== 409);
+  if (failed) throw new Error(`could not keep the replication state of ${docId} (status ${failed.status})`);
+}
+
 /** The server's version this device last knew of these rows (absent: it never knew one). */
 export async function readAssumedStates(
   db: LocalDatabase,

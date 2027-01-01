@@ -55,6 +55,7 @@ export class MatchSync {
         pull: {
           queryBuilder: (query) => query.eq(field, this.matchId),
           gate: (rows) => this.deps.pullGate(this.matchId, table, rows),
+          refused: (ids) => this.deps.pending.refusedAmong(table, ids),
         },
         push: {
           // Each match's replication only pushes that match's rows.

@@ -74,6 +74,8 @@ export interface SupabaseReplicationOptions {
     queryBuilder?: (query: any) => any;
     /** Called with rows read and not stored yet: a throw keeps them out, and they are read again after `retryTime`. */
     gate?: (rows: Record<string, any>[]) => Promise<void>;
+    /** Which of these rows the server refused a version of, for good: they only change through the person. */
+    refused?: (ids: string[]) => Promise<Set<string>>;
   };
   push?: {
     batchSize?: number;

@@ -60,6 +60,7 @@ describe("replicateSupabase", () => {
       reporter?: PushReporter;
       pullBatchSize?: number;
       pullGate?: () => Promise<void>;
+      refused?: (ids: string[]) => Promise<Set<string>>;
     } = {}
   ) {
     const state = replicateSupabase({
@@ -74,6 +75,7 @@ describe("replicateSupabase", () => {
       pull: {
         batchSize: extra.pullBatchSize,
         gate: extra.pullGate,
+        refused: extra.refused,
         queryBuilder: (query) => (table === "matches" ? query.eq("id", matchId) : query.eq("match_id", matchId)),
       },
       push: { gate: extra.gate, reporter: extra.reporter },
@@ -248,6 +250,24 @@ describe("replicateSupabase", () => {
     await state.awaitInSync();
     await holdsFor(() => calls.rejected.length === 1 && calls.otherScorer === 0, 200, "the edited row stays the only rejection");
     expect(calls.rejected).toEqual([{ id: edited.id, code: "rls", neverUploaded: true }]);
+  });
+
+  it.each([
+    ["later here", { home_score: 9, updated_at: "2026-01-01T00:00:00.000Z" }],
+    ["removed there", { _deleted: true }],
+  ])("doesn't take an upgraded row for the server's when it refuses the write and has another version: %s", async (_case, theirs) => {
+    await setup();
+    const upgraded = aSet(matchId, { home_score: 7 });
+    server.seed("sets", { ...upgraded, ...theirs });
+    server.denyWrites("sets", () => true);
+    await db.sets.insert(upgraded as any);
+    const { reporter, calls } = recordingReporter(new Set(), new Set([upgraded.id]));
+    const refused = async () => new Set(calls.rejected.map(({ id }) => id));
+    const state = replicate("sets", { reporter, refused, identifier: "fresh_after_upgrade" });
+    await waitFor(() => calls.rejected.length > 0, { message: "rejected" });
+    await state.awaitInSync();
+    expect(calls.rejected).toEqual([{ id: upgraded.id, code: "rls", neverUploaded: true }]);
+    expect((await db.sets.findOne(upgraded.id).exec())!.home_score).toBe(7);
   });
 
   it("holds back rows the gate says must wait, without sending them", async () => {

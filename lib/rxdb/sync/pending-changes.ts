@@ -360,6 +360,12 @@ export class PendingChanges {
     return stored.filter((entry) => entry.status === status);
   }
 
+  /** Which of these rows the server refused, and nobody decided about yet. */
+  async refusedAmong(table: MatchCollectionName, docIds: string[]): Promise<Set<string>> {
+    const entries = await this.withStatus(docIds.map((docId) => pendingId(table, docId)), "rejected");
+    return new Set(entries.map((entry) => entry.doc_id));
+  }
+
   /**
    * Deletes these entries unless they changed since they were read (the write is checked against the
    * revision read). Returns the ids removed.

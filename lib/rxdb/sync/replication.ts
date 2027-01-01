@@ -9,9 +9,10 @@ import {
 } from "rxdb";
 import { RxDBLeaderElectionPlugin } from "rxdb/plugins/leader-election";
 import { RxReplicationState, startReplicationOnLeaderShip } from "rxdb/plugins/replication";
-import { docsEqual, copiesOfServer } from "./conflict-handler";
-import { classifyPushError, countsTowardsAttemptLimit, MAX_TEMPORARY_ATTEMPTS, type PostgrestLikeError } from "./errors";
+import { copiesOfServer, docsEqual, updatedAtMicros } from "./conflict-handler";
+import { classifyPushError, countsTowardsAttemptLimit, MAX_TEMPORARY_ATTEMPTS, type ClassifiedError, type PostgrestLikeError } from "./errors";
 import { addDocEqualityToQuery, hasSession, POSTGRES_INSERT_CONFLICT_CODE, toLocalRow } from "./helper";
+import { keepAssumedState, toDocState } from "./replication-meta";
 import type { SupabaseCheckpoint, SupabaseReplicationOptions } from "./types";
 
 /** Server-only checkpoint column, set by a trigger (spec section 1). */
@@ -74,9 +75,11 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     if (WRITE_REFUSED_CODES.has(error.code ?? "") && !(await options.push?.reporter?.createdHere(doc[primaryPath]))) {
       // A copy an older version left on the device (upgrade, spec section 9): RLS and the scorer
       // trigger run before the unique check, so a row the server has is refused, not a duplicate.
-      // If the server has it, there is nothing to rescue and nothing this device may write.
+      // If the server has it, and nothing later here, there is nothing to rescue and nothing this device may write.
       const found = await fetchById(doc[primaryPath]);
-      if (!("error" in found) && found.doc) return { kind: "ok" };
+      if (!("error" in found) && found.doc && found.doc._deleted === doc._deleted && updatedAtMicros(doc) <= updatedAtMicros(found.doc)) {
+        return { kind: "ok" };
+      }
     }
     if (error.code !== POSTGRES_INSERT_CONFLICT_CODE) return { kind: "error", error, status, phase: "insert" };
     const found = await fetchById(doc[primaryPath]);
@@ -135,6 +138,17 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
   let step = 0;
   const uploaded = new Map<string, { step: number; doc: WithDeleted<any> }>();
 
+  /**
+   * This device's version of the rows the server refused, given to RxDB in place of a downloaded one. RxDB skips a row
+   * that differs from the version known (`keepAssumedState`), but not one never known, or noted by an older version of the app.
+   */
+  async function refusedHere(ids: string[]): Promise<Map<string, WithDeleted<any>>> {
+    const refused = ids.length > 0 ? await options.pull?.refused?.(ids) : undefined;
+    if (!refused?.size) return new Map();
+    const stored = await collection.storageInstance.findDocumentsById([...refused], true);
+    return new Map(stored.map((doc) => [doc[primaryPath] as string, toDocState(doc)]));
+  }
+
   const pull: ReplicationPullOptions<any, SupabaseCheckpoint> | undefined = options.pull
     ? {
         batchSize: options.pull.batchSize ?? 100,
@@ -158,8 +172,12 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
           // After the read, and also when it brought nothing: the first pull must not count as done while it is closed.
           await options.pull?.gate?.(rows);
           const last = lastOfArray(rows);
+          // Last of all, as a row may be refused while the read or the gate is under way.
+          const kept = await refusedHere(rows.map((row) => row[primaryPath]));
           return {
             documents: rows.map((row) => {
+              const mine = kept.get(row[primaryPath]);
+              if (mine) return mine;
               const upload = uploaded.get(row[primaryPath]);
               return upload && upload.step > readStep ? upload.doc : toLocalRow(collection, row);
             }),
@@ -188,6 +206,13 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
           }
           const conflicts: WithDeleted<any>[] = [];
           const retryReasons: string[] = [];
+          // The server doesn't have a refused version, so it must not be noted as known: the next pull would replace it.
+          const reject = async (row: RxReplicationWriteToMasterRow<any>, error: ClassifiedError, neverUploaded: boolean) => {
+            const doc = row.newDocumentState as WithDeleted<any>;
+            if (row.assumedMasterState && state.metaInstance) await keepAssumedState(state.metaInstance, doc[primaryPath]);
+            await reporter?.rejected(doc, error, { neverUploaded });
+            settled.set(doc[primaryPath], JSON.stringify(doc));
+          };
 
           for (const row of rows) {
             const doc = row.newDocumentState as WithDeleted<any>;
@@ -202,8 +227,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               break;
             }
             if (decision.kind === "reject") {
-              await reporter?.rejected(doc, decision.error, { neverUploaded: !row.assumedMasterState });
-              settled.set(id, docState);
+              await reject(row, decision.error, !row.assumedMasterState);
               continue;
             }
 
@@ -228,19 +252,14 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               break;
             }
             if (classified.kind === "permanent") {
-              await reporter?.rejected(doc, classified, { neverUploaded: outcome.phase === "insert" });
-              settled.set(id, docState);
+              await reject(row, classified, outcome.phase === "insert");
               continue;
             }
             if (reporter && countsTowardsAttemptLimit(classified.code)) {
               const attempts = await reporter.temporaryFailure(doc, classified);
               if (attempts >= MAX_TEMPORARY_ATTEMPTS) {
-                await reporter.rejected(
-                  doc,
-                  { kind: "permanent", code: "too_many_attempts", params: { last: classified.code } },
-                  { neverUploaded: outcome.phase === "insert" }
-                );
-                settled.set(id, docState);
+                const error = { kind: "permanent", code: "too_many_attempts", params: { last: classified.code } } as const;
+                await reject(row, error, outcome.phase === "insert");
                 continue;
               }
             }
