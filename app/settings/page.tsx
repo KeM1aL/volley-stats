@@ -38,6 +38,7 @@ import { getDatabase, getDatabaseName, getStorage } from "@/lib/rxdb/database";
 import { Label } from "@/components/ui/label";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
+import { keepsLocalData } from "@/components/sync/what-waits";
 import { useSyncStatus } from "@/hooks/use-sync-status";
 import { useSetAsideCount, useUnsentCountFor } from "@/hooks/use-unsent-guard";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "@/lib/rxdb/sync/types";
@@ -101,8 +102,7 @@ export default function SettingsPage() {
   const syncStatus = useSyncStatus();
   const { localDb: db } = useLocalDb();
   const toChoose = !syncStatus || syncStatus.matches.some((match) => match.choice);
-  // A match scored on two devices may have rows that count as sent and that the server hasn't, another account's too.
-  const waits = toChoose || syncStatus.matches.some((match) => match.otherAccount);
+  const waits = keepsLocalData(syncStatus);
   const statsClearBlocked = unsentStats !== 0 || waits;
   // What this account has to settle before it is deleted; a match to choose the score of may have no unsent change.
   const ownUnsent = db && syncStatus && {

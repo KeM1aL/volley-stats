@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useAuth } from "@/contexts/auth-context";
 import { useConfirmLeave } from "@/components/providers/leave-guard-provider";
+import { signOutWarning } from "@/components/sync/what-waits";
 import { useSyncStatus } from "@/hooks/use-sync-status";
 import { allowNextUnload } from "@/hooks/use-unsent-guard";
 
@@ -32,16 +33,12 @@ export function SignOutButton({
   const { signOut } = useAuth();
   const t = useTranslations("navigation");
   const tSync = useTranslations("sync");
-  const syncStatus = useSyncStatus();
-  const matches = (syncStatus?.matches ?? []).filter((match) => !match.otherAccount);
-  // A match to choose the score of isn't sent at the next sign-in either: the person chooses first.
-  const toChoose = matches.some((match) => match.choice);
-  const unsentCount = matches.reduce((total, { choice, pending, rejected }) => total + (choice ? 0 : pending + rejected), 0);
+  const warning = signOutWarning(useSyncStatus());
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const { confirmLeave } = useConfirmLeave();
 
   const handleSignOut = async () => {
-    if (unsentCount > 0 || toChoose) {
+    if (warning) {
       setConfirmSignOut(true);
       return;
     }
@@ -62,9 +59,8 @@ export function SignOutButton({
           <AlertDialogHeader>
             <AlertDialogTitle>{tSync("guards.signOutTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {unsentCount > 0 && tSync("guards.signOutBody", { count: unsentCount })}
-              {unsentCount > 0 && toChoose && " "}
-              {toChoose && tSync("guards.signOutChoice")}
+              {warning && warning.unsent > 0 && `${tSync("guards.signOutBody", { count: warning.unsent })} `}
+              {warning?.toChoose && tSync("guards.signOutChoice")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
