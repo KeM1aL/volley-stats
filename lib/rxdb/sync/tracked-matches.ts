@@ -23,6 +23,11 @@ export interface TrackedMatch {
   lastOpenedAt: string;
   /** Who scores a `lost` match, or recorded the other score of a `two-scores` one (null: not known). */
   lostTo: ScorerInfo | null;
+  /**
+   * This device asked for scoring, noted before the request leaves: until the answer was acted on, the server may name
+   * this device without it knowing. `over`: the device named then, which scoring was taken from (null: nobody).
+   */
+  asking?: { over: ScorerInfo | null };
   /** Another device's score took the place of this one's; until this device holds scoring again. */
   replaced?: true;
 }
@@ -31,11 +36,16 @@ const WRITABLE: ReadonlyArray<ClaimState | null> = ["held", "pending-force", "tw
 /** Another device's rows and this one's may not meet in these states. */
 const REPLICATED: ReadonlyArray<ClaimState | null> = [null, "held", "pending-force"];
 
+/** Whether the match is this account's here. Another one only gets it once nothing of it is unsent. */
+export const isOwnedBy = (entry: TrackedMatch | null, userId: string | null): boolean =>
+  !entry || userId === null || entry.userId === userId;
+
 /**
  * The one rule on writing match data, checked by the hooks every local write goes through. A match this device doesn't
  * track isn't shared with another device.
  */
-export const mayWriteMatch = (entry: TrackedMatch | null): boolean => !entry || WRITABLE.includes(entry.claim);
+export const mayWriteMatch = (entry: TrackedMatch | null, userId: string | null): boolean =>
+  !entry || (isOwnedBy(entry, userId) && WRITABLE.includes(entry.claim));
 
 /** Whether the match's rows are sent and received. */
 export const isReplicated = (entry: TrackedMatch): boolean => REPLICATED.includes(entry.claim);
@@ -75,13 +85,30 @@ export class TrackedMatches {
   }
 
   setClaim(matchId: string, claim: ClaimState | null, lostTo: ScorerInfo | null = null): Promise<void> {
-    return this.change(matchId, ({ userId, lastOpenedAt, replaced }) => ({
+    return this.change(matchId, ({ userId, lastOpenedAt, replaced, asking }) => ({
       userId,
       lastOpenedAt,
       claim,
       lostTo,
       ...(claim !== "held" && replaced ? { replaced } : {}),
+      // Any other claim is what came of the answer.
+      ...(claim === "settling" && asking ? { asking } : {}),
     }));
+  }
+
+  /** Puts the claim back as it was in this entry. */
+  restoreClaim(matchId: string, { claim, lostTo, asking }: TrackedMatch): Promise<void> {
+    return this.change(matchId, (entry) => ({ ...entry, claim, lostTo, ...(asking ? { asking } : {}) }));
+  }
+
+  /** Before scoring is asked for. A name noted stays: that device may be the one it was taken from. */
+  noteAsking(matchId: string, over: ScorerInfo | null): Promise<void> {
+    return this.change(matchId, (entry) => {
+      // Asking again for what this device holds tells nothing; asking to take it from another one says it doesn't.
+      if (entry.claim === "held" && !over) return entry;
+      const claim = entry.claim === "held" ? "pending-force" : entry.claim;
+      return { ...entry, claim, asking: { over: over ?? entry.asking?.over ?? null } };
+    });
   }
 
   /**

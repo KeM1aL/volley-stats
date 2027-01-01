@@ -406,6 +406,18 @@ describe("a match two devices may have scored", () => {
     });
   });
 
+  it("a lost match nobody is named for any more isn't taken at a resume: only the person takes it back", async () => {
+    await t.d.scoreMatch(t.matchId);
+    await t.d.settle(t.matchId);
+    await new OtherDevice(t.server, t.matchId).takeScoring();
+    t.d.platform.foreground();
+    await t.until("lost");
+    nobodyScores();
+    const claims = t.claims();
+    t.d.platform.foreground();
+    await holdsFor(async () => t.claims() === claims && (await t.claimOf()) === "lost" && t.holder() === null, 200, "scoring is nobody's");
+  });
+
   it("a lost match has nothing unsent: after 14 days it is only no longer tracked", async () => {
     await t.d.scoreMatch(t.matchId);
     await t.d.recordSets(t.matchId, [3]);
@@ -591,6 +603,26 @@ describe("a match two devices may have scored", () => {
     // The other score can still be kept.
     expect(await t.keep("server")).toEqual({ kind: "kept" });
     expect(await t.claimOf()).toBe("lost");
+    await t.expectNothingLost(both);
+  });
+
+  it("nor does it get the rows of the other score beside its own when nobody is named", async () => {
+    await t.recordOffline([4]);
+    await t.otherRecord([2]);
+    // Of a table with nothing unsent here: RxDB doesn't make its download wait for an upload.
+    t.server.seed("events", anEvent(t.matchId, t.live("sets")[0].id));
+    nobodyScores();
+    t.server.hideFromUpdates("matches", () => true);
+    const both = await t.bothRecords();
+    // The exit rule's answer takes its time.
+    t.server.hang("events", (query) => "columns" in query && query.columns !== "*");
+    t.d.goOnline();
+    await waitFor(() => t.server.hungCount > 0, { message: "the exit rule asking" });
+    await sleep(150);
+    t.server.releaseHung();
+    await t.until("two-scores");
+    expect(await t.bothRecords()).toEqual(both);
+    expect(await t.keep("server")).toEqual({ kind: "kept" });
     await t.expectNothingLost(both);
   });
 

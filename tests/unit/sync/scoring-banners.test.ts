@@ -3,6 +3,7 @@ import path from "node:path";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
+import { OtherAccountNotice } from "@/components/sync/other-account-notice";
 import { TwoScoresBanner } from "@/components/sync/two-scores-banner";
 import { askUntilReplaced } from "@/hooks/use-ask-if-replaced";
 import { renderHtml } from "../helpers/render";
@@ -49,6 +50,20 @@ describe("the match is scored on two devices", () => {
     expect(page).toContain("db.syncManager.claimOf(matchId");
     expect(page).toContain("const replaced = !!tracked?.replaced;");
     expect(page).toContain("useAskIfReplaced(matchId, lost && !replaced);");
+  });
+
+  it("the live page is read-only, without a question, while another account's score waits", () => {
+    const page = fs.readFileSync(path.resolve(__dirname, "../../../app/matches/live/page.tsx"), "utf8");
+    expect(page).toContain("match.matchId === matchId && match.otherAccount");
+    expect(page).toContain("const scoringBlocked = otherAccount ||");
+    expect(page).toContain("if (otherAccount) return <OtherAccountNotice />;");
+    expect(page).toContain("prompt={otherAccount ? null : claimPrompt}");
+  });
+
+  it.each(LOCALES)("which the notice says (%s)", async (locale) => {
+    const html = renderHtml(createElement(OtherAccountNotice), { locale, messages: { sync: await messages(locale) } });
+    expect(html).toContain('data-testid="other-account-notice"');
+    expect(html).not.toContain("claim.");
   });
 });
 

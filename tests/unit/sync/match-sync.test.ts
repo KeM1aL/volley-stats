@@ -46,6 +46,7 @@ describe("MatchSync", () => {
       client: server.client(),
       pending,
       deviceId: "device-a",
+      userId: "user-1",
       claim: async () => true,
       pullGate: async () => {},
       onOtherScorer: async () => {},

@@ -61,6 +61,8 @@ export interface SupabaseReplicationOptions {
   tableName: string;
   /** Sent as x-device-id on every request (match tables). */
   deviceId?: string;
+  /** Whose rows are pushed: never with another account's session. */
+  userId?: string;
   live?: boolean;
   retryTime?: number;
   waitForLeadership?: boolean;

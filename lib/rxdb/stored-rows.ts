@@ -6,7 +6,7 @@ import { normalizeMangoQuery, prepareQuery, type RxCollection, type RxDocumentDa
  */
 export async function storedRows<T>(
   collection: RxCollection<T>,
-  selector: Partial<Record<keyof T, string>>,
+  selector: Partial<Record<keyof T, string | { $in: string[] }>>,
   { deleted = false }: { deleted?: boolean } = {}
 ): Promise<RxDocumentData<T>[]> {
   const schema = collection.schema.jsonSchema;

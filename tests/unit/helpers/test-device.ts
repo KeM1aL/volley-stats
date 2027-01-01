@@ -20,6 +20,8 @@ export class TestDevice {
   online = true;
   /** Whether the client holds a session; without one its requests carry the anon key. */
   signedIn = true;
+  /** Whose session the client holds, when it isn't the one of the account the manager works for. */
+  sessionUser: string | undefined;
   manager: SyncManager;
   readonly platform: ReturnType<typeof createFakePlatform>;
 
@@ -46,7 +48,7 @@ export class TestDevice {
   private createManager(): SyncManager {
     return new SyncManager({
       db: this.db,
-      client: this.server.client({ online: () => this.online, userName: this.userName, signedIn: () => this.signedIn }),
+      client: this.server.client({ online: () => this.online, userName: this.userName, signedIn: () => this.signedIn, sessionUser: () => this.sessionUser }),
       platform: this.platform.platform,
       pending: this.pending,
       waitForLeadership: false,

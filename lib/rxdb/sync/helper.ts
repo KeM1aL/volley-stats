@@ -2,16 +2,16 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import { RxCollection, RxJsonSchema, RxDocumentData, WithDeleted } from 'rxdb';
 
 export const POSTGRES_INSERT_CONFLICT_CODE = "23505";
-export const DEFAULT_MODIFIED_FIELD = '_modified';
-export const DEFAULT_DELETED_FIELD = '_deleted';
 
-
-/** Whether requests go out with the person's session: without one supabase-js sends the anon key. */
-export async function hasSession(client: SupabaseClient<any>): Promise<boolean> {
+/**
+ * Whether requests go out with the person's session: without one supabase-js sends the anon key, and another tab may have
+ * changed it for someone else's.
+ */
+export async function hasSession(client: SupabaseClient<any>, userId?: string | null): Promise<boolean> {
     // Clients without `auth` (test fakes) count as signed in.
     if (!client.auth) return true;
     const { data } = await client.auth.getSession();
-    return !!data.session;
+    return !!data.session && (!userId || (data.session.user?.id ?? userId) === userId);
 }
 
 export function addDocEqualityToQuery<RxDocType>(

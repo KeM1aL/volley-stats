@@ -1,5 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { RxCollection } from "rxdb";
 import type { LocalDatabase } from "../collections";
+import { storedRows } from "../stored-rows";
+import { hasSession } from "./helper";
 import type { PendingChanges, PendingDoc } from "./pending-changes";
 import type { TrackedMatches } from "./tracked-matches";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
@@ -18,13 +21,6 @@ async function existingOnServer(client: SupabaseClient<any>, ids: string[]): Pro
   return existing;
 }
 
-async function hasSession(client: SupabaseClient<any>): Promise<boolean> {
-  // Clients without `auth` (test fakes) count as signed in, as in replication.ts.
-  if (!client.auth) return true;
-  const { data } = await client.auth.getSession();
-  return !!data.session;
-}
-
 /** The match's own date (never in the future), so the pruning forgets an old match once its rescue is done. */
 function lastOpenedAtFor(date: unknown, now: string): string {
   const time = typeof date === "string" ? Date.parse(date) : Number.NaN;
@@ -32,18 +28,27 @@ function lastOpenedAtFor(date: unknown, now: string): string {
   return time < Date.parse(now) ? new Date(time).toISOString() : now;
 }
 
-/** Every local row of the matches is unsent until the server confirms it (sent$, or a settled outcome). */
+/**
+ * Every local row of the matches is unsent until the server confirms it (sent$, or a settled outcome). The removed ones
+ * too: nothing tells whether the older version sent that, and the exit rule would take it for another device's work.
+ */
 async function markMatchesPending(db: LocalDatabase, pending: PendingChanges, matchIds: string[]): Promise<void> {
   const items: Array<{ table: MatchCollectionName; doc: PendingDoc }> = [];
   for (const table of MATCH_COLLECTIONS) {
-    const selector = table === "matches" ? { id: { $in: matchIds } } : { match_id: { $in: matchIds } };
-    const docs = await (db[table] as any).find({ selector }).exec();
-    for (const doc of docs) {
-      const { id, match_id, updated_at } = doc.toJSON() as PendingDoc;
-      items.push({ table, doc: { id, match_id, updated_at } });
+    const collection = db[table] as unknown as RxCollection<any>;
+    const selector = { [table === "matches" ? "id" : "match_id"]: { $in: matchIds } };
+    for (const deleted of [false, true]) {
+      for (const { id, match_id, updated_at } of await storedRows<PendingDoc>(collection, selector, { deleted })) {
+        items.push({ table, doc: { id, match_id, updated_at } });
+      }
     }
   }
   await pending.markManyPending(items);
+}
+
+/** The same for a match opened before the upgrade could run (it needs the network): the upgrade leaves a tracked match alone. */
+export async function markOlderRows(db: LocalDatabase, pending: PendingChanges, matchId: string): Promise<void> {
+  if (!(await db.getLocal(UPGRADE_DOC))) await markMatchesPending(db, pending, [matchId]);
 }
 
 /**

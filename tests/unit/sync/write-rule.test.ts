@@ -18,7 +18,7 @@ describe("whether this device may write a match", () => {
     { claim: "settling", allowed: false, because: "the match here is becoming the server's" },
     { claim: "lost", allowed: false, because: "another device scores it" },
   ] as const)("is $allowed for a claim $claim: $because", async ({ claim, allowed }) => {
-    expect(mayWriteMatch(entry(claim))).toBe(allowed);
+    expect(mayWriteMatch(entry(claim), USER_ID)).toBe(allowed);
 
     const d = await suite.device();
     const matchId = suite.matchId();

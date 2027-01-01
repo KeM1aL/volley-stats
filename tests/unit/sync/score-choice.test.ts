@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keepChoice, readChoice, type ChoiceView } from "@/components/sync/score-choice";
+import { keepChoice, putGoneAside, readChoice, type ChoiceView } from "@/components/sync/score-choice";
 import { ScoreChoicePanel } from "@/components/sync/score-choice-dialog";
 import type { BothScores } from "@/lib/rxdb/sync/manager";
 import type { ScoreSummary, Side } from "@/lib/rxdb/sync/match-record";
@@ -50,6 +50,7 @@ const panel = (props: Panel) =>
     onBack: vi.fn(),
     onConfirm: vi.fn(),
     onRetry: vi.fn(),
+    onPutAside: vi.fn(),
     onLater: vi.fn(),
     ...props,
   });
@@ -61,8 +62,8 @@ describe("the two scores on screen", () => {
   it("shows both with their numbers, who and on what, and neither preselected", () => {
     const html = render({});
     for (const text of ["This device", "Sam", "iPad", "25-17, 3-4", "25-21, 3-4", ">17<", ">18<", ">21<", ">22<"]) expect(html).toContain(text);
-    expect(html).toContain("This device may still have actions to send.");
-    const plain = (tag: string) => tag.replace(/ data-testid="[^"]*"/, "");
+    expect(html).toContain("May still have actions to send.");
+    const plain = (tag: string) => tag.replace(/ (data-testid|aria-label)="[^"]*"/g, "");
     expect(plain(button(html, "keep-here"))).toBe(plain(button(html, "keep-server")));
     expect(html).not.toContain("autofocus");
     expect(has(html, "later")).toBe(true);
@@ -103,6 +104,35 @@ describe("the two scores on screen", () => {
     }
   });
 
+  it("names the score of each button, for a screen reader", () => {
+    const html = render({});
+    expect(button(html, "keep-here")).toContain('aria-label="Keep this score: This device"');
+    expect(button(html, "keep-server")).toContain('aria-label="Keep this score: Sam"');
+  });
+
+  it("without the name of who scored it, says another device, never this one", () => {
+    const scores = aChoice();
+    scores.server.holder = { ...scores.server.holder, deviceId: null, name: null, deviceLabel: null };
+    const html = render({ view: view({ scores }) });
+    expect(button(html, "keep-server")).toContain("Another device");
+    expect(render({ view: view({ scores }), confirming: "here" })).toContain("The other device stops scoring.");
+  });
+
+  it("says that the other device may have more to send before its numbers, which a small screen scrolls", () => {
+    const html = render({});
+    const card = html.slice(html.indexOf('"score-choice-server"'));
+    expect(card).toContain("May still have actions");
+    expect(card.indexOf("May still have actions")).toBeLessThan(card.indexOf(">Sets<"));
+  });
+
+  it("offers to put the score of a match that is gone aside, and nothing else", () => {
+    const html = render({ view: view({ scores: null, error: "choice.gone", gone: true }) });
+    expect(html).toContain("no longer exists on the server");
+    expect(has(html, "put-aside") && has(html, "later")).toBe(true);
+    expect(html).not.toContain("Retry");
+    expect(has(render({}), "put-aside")).toBe(false);
+  });
+
   it("says that a score changed, above the new numbers", () => {
     const html = render({ view: view({ changed: true }) });
     expect(has(html, "changed") && has(html, "keep-here")).toBe(true);
@@ -124,6 +154,8 @@ describe("the two scores on screen", () => {
       { confirming: "server" },
       { view: view({ error: "errors.server_outdated" }) },
       { view: view({ scores: null, error: "choice.needsConnection" }) },
+      { view: view({ error: "choice.storageFull" }) },
+      { view: view({ scores: null, error: "choice.gone", gone: true }) },
       { view: null },
     ];
     for (const props of views) {
@@ -146,7 +178,7 @@ describe("what a try leads to", () => {
 
   it("reads both scores, or says that nothing is left to choose", async () => {
     expect(await readChoice(chooser(vi.fn()), "m1")).toEqual({ kind: "view", view: view({ scores: shown }) });
-    expect(await readChoice(chooser(vi.fn(), async () => null), "m1")).toEqual({ kind: "over", kept: null });
+    expect(await readChoice(chooser(vi.fn(), async () => null), "m1")).toEqual({ kind: "over", chosen: null });
   });
 
   it("says that choosing needs a connection when the server can't be read", async () => {
@@ -156,7 +188,7 @@ describe("what a try leads to", () => {
 
   it("keeps exactly the scores that were shown", async () => {
     const manager = chooser(async () => ({ kind: "kept" }));
-    expect(await keepChoice(manager, "m1", "here", shown)).toEqual({ kind: "over", kept: "here" });
+    expect(await keepChoice(manager, "m1", "here", shown)).toEqual({ kind: "over", chosen: "here" });
     expect(manager.keepScore).toHaveBeenCalledWith("m1", "here", "seen");
   });
 
@@ -166,7 +198,7 @@ describe("what a try leads to", () => {
       kind: "view",
       view: { scores: newer, changed: true, error: null },
     });
-    expect(await keepChoice(chooser(async () => ({ kind: "changed", scores: null })), "m1", "server", shown)).toEqual({ kind: "over", kept: null });
+    expect(await keepChoice(chooser(async () => ({ kind: "changed", scores: null })), "m1", "server", shown)).toEqual({ kind: "over", chosen: null });
   });
 
   it("explains a refusal, and leaves the other score to keep", async () => {
@@ -185,5 +217,24 @@ describe("what a try leads to", () => {
     expect(await keepChoice(failure("network", "temporary"), "m1", "here", shown)).toMatchObject({
       view: { scores: null, error: "choice.needsConnection" },
     });
+  });
+
+  it.each([
+    ["the browser's own error", Object.assign(new Error("full"), { name: "QuotaExceededError" })],
+    ["wrapped by the storage", Object.assign(new Error("bulkPut"), { inner: { name: "QuotaExceededError", message: "" } })],
+  ])("names a full storage as such, and leaves both scores to choose from (%s)", async (_, error) => {
+    const full = chooser(async () => Promise.reject(error));
+    expect(await keepChoice(full, "m1", "server", shown)).toMatchObject({ view: { scores: shown, error: "choice.storageFull" } });
+  });
+
+  it("a match that is gone can only be put aside", async () => {
+    const gone = async () => Promise.reject(new ScorerRpcError("P0002", "match not found", 404));
+    const manager = { ...chooser(vi.fn(), gone), putGoneAside: vi.fn(async () => true) };
+    expect(await readChoice(manager, "m1")).toEqual({ kind: "view", view: { scores: null, changed: false, error: "choice.gone", gone: true } });
+    expect(await putGoneAside(manager, "m1")).toEqual({ kind: "over", chosen: "put-aside" });
+    // It is there after all: both scores again.
+    expect(await putGoneAside({ ...chooser(vi.fn()), putGoneAside: async () => false }, "m1")).toMatchObject({ view: { scores: shown } });
+    const full = { ...manager, putGoneAside: async () => Promise.reject(new Error("QuotaExceededError")) };
+    expect(await putGoneAside(full, "m1")).toMatchObject({ view: { error: "choice.storageFull", gone: true } });
   });
 });

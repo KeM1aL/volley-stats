@@ -12,6 +12,7 @@ export interface MatchSyncDeps {
   client: SupabaseClient<any>;
   pending: PendingChanges;
   deviceId: string;
+  userId: string;
   claim: ClaimCheck;
   /** Called with rows of the server before they enter the match on this device; throws while they must not. */
   pullGate(matchId: string, table: MatchCollectionName, rows: Record<string, any>[]): Promise<void>;
@@ -47,6 +48,7 @@ export class MatchSync {
         client: this.deps.client,
         tableName: table,
         deviceId: this.deps.deviceId,
+        userId: this.deps.userId,
         live: true,
         retryTime: this.deps.retryTime,
         waitForLeadership: this.deps.waitForLeadership,

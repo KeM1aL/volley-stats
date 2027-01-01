@@ -90,19 +90,20 @@ export async function seenOf(raw: MatchRecord): Promise<string | null> {
   return nativeSha256(lines.sort().join("\n"));
 }
 
-async function readServerTable(
+export async function readServerTable(
   client: SupabaseClient<any>,
   deviceId: string,
   table: MatchCollectionName,
-  matchId: string
+  matchId: string,
+  columns = "*"
 ): Promise<WithDeleted<any>[]> {
   const rows: WithDeleted<any>[] = [];
   for (;;) {
-    let query = client.from(table).select("*").eq(matchField(table), matchId);
+    let query = client.from(table).select(columns).eq(matchField(table), matchId);
     if (rows.length > 0) query = query.gt("id", rows[rows.length - 1].id);
     const { data, error } = await query.order("id").limit(PAGE).setHeader("x-device-id", deviceId);
     if (error) throw error;
-    const page = (data ?? []) as WithDeleted<any>[];
+    const page = (data ?? []) as unknown as WithDeleted<any>[];
     rows.push(...page);
     if (page.length < PAGE) return rows;
   }

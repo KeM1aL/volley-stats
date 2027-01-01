@@ -109,7 +109,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     if (!found.doc) {
       // Sent without a session (anon key): RLS answers 200 `[]` to the UPDATE and to the read-back, so
       // the row may just be hidden from the anon role. Wait for the session instead of deciding.
-      if (!(await hasSession(client))) return { kind: "error", error: NO_SESSION, status: 401, phase: "update" };
+      if (!(await hasSession(client, options.userId))) return { kind: "error", error: NO_SESSION, status: 401, phase: "update" };
       // Never accepted by the server (rejected insert being retried): insert it.
       if (await options.push?.reporter?.neverUploaded(id)) return insert(doc);
       // Deleted on the server: never re-create it silently.
@@ -121,7 +121,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     // Match tables are publicly readable, so a lost session (anon key) reads the row back unchanged
     // too: that is temporary, wait for the session. With a session, RLS refused it for good.
     if (docsEqual(found.doc, assumed)) {
-      if (!(await hasSession(client))) return { kind: "error", error: NO_SESSION, status: 401, phase: "update" };
+      if (!(await hasSession(client, options.userId))) return { kind: "error", error: NO_SESSION, status: 401, phase: "update" };
       return refused;
     }
     return { kind: "conflict", master: found.doc };
@@ -179,7 +179,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
           // Without a session supabase-js sends the anon key. A write sent with it must not be judged once the
           // session is back: it would look refused for good. `update` checks again for one lost meanwhile.
           const { gate, reporter } = options.push!;
-          if (!(await hasSession(client))) {
+          if (!(await hasSession(client, options.userId))) {
             await reporter?.unreachable();
             throw new PushRetryError([NO_SESSION.message!]);
           }

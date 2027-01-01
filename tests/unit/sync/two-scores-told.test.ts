@@ -32,8 +32,8 @@ describe("on the device whose score, all of it sent, was replaced", () => {
     await other.replace();
     await comeBack();
     await t.until("lost");
-    await waitFor(() => t.d.manager.wasReplaced(t.matchId), { message: "told" });
-    expect(await noted(), "for the page, and when the app is opened again").toBe(true);
+    // Without the page asking: it reads what is noted.
+    await waitFor(noted, { message: "told" });
     expect(t.asked, "nothing was unsent here").toEqual([]);
     expect(await t.setAside()).toEqual([]);
   });

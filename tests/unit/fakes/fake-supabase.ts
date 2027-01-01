@@ -31,6 +31,8 @@ export interface ClientContext {
   userName?: string | null;
   /** Whether the client holds a session (default true); without one supabase-js sends the anon key. */
   signedIn?: () => boolean;
+  /** Whose session it is, when the test cares. */
+  sessionUser?: () => string | undefined;
 }
 /** `anon-rls`: the request went out with the anon key (no session) and RLS refused it. */
 export type Fault =
@@ -44,6 +46,7 @@ export type Fault =
 export interface LoggedRequest {
   table: string;
   op: string;
+  columns?: string;
   headers: Record<string, string>;
   ids: string[];
   status: number;
@@ -126,7 +129,9 @@ export class FakeQuery implements PromiseLike<FakeResponse> {
     readonly context: ClientContext
   ) {}
 
-  select(_columns?: string): this {
+  columns = "*";
+  select(columns = "*"): this {
+    this.columns = columns;
     if (this.op !== "select") this.returnRows = true;
     return this;
   }
@@ -277,7 +282,11 @@ export class FakeSupabaseServer {
       rpc: (name: string, params: Record<string, any>) => new FakeRpc(this, name, params, context),
       auth: {
         getSession: async () => ({
-          data: { session: (context.signedIn?.() ?? true) ? { access_token: "x" } : null },
+          data: {
+            session: (context.signedIn?.() ?? true)
+              ? { access_token: "x", ...(context.sessionUser && { user: { id: context.sessionUser() } }) }
+              : null,
+          },
           error: null,
         }),
       },
@@ -434,6 +443,7 @@ export class FakeSupabaseServer {
     this.log.push({
       table: query.table,
       op: query.op,
+      columns: query.columns,
       headers: { ...query.headers },
       ids: query.ids(),
       status: response.status,

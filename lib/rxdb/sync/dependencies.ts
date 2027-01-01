@@ -32,7 +32,10 @@ export function parentRefs(table: MatchCollectionName, doc: Record<string, unkno
     .filter((ref): ref is ParentRef => typeof ref.docId === "string" && ref.docId.length > 0);
 }
 
-/** Whether the replication may push this match's rows now. Otherwise they wait, and it is asked again. */
+/**
+ * Whether the replication may push this match's rows now. Otherwise they wait, and it is asked again. The one gate every
+ * row goes through before it leaves.
+ */
 export type ClaimCheck = (matchId: string) => Promise<boolean>;
 
 export interface PushGateOptions {
@@ -53,6 +56,8 @@ export function createPushGate({ table, matchId, pending, claim, waitMs = PARENT
       if (status.kind === "pending") {
         await pending.waitUntilSettled(status.refs, waitMs);
         status = await pending.parentStatus(refs);
+        // It may have changed while the parents uploaded.
+        if (!(await claim(matchId))) return { kind: "wait", reason: "claim" };
       }
       switch (status.kind) {
         case "none":
