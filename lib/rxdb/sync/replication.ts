@@ -85,10 +85,15 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     const { error, status } = await withDevice(client.from(tableName).insert(doc));
     if (!error) return { kind: "ok" };
     if (WRITE_REFUSED_CODES.has(error.code ?? "") && !(await options.push?.reporter?.createdHere(doc[primaryPath]))) {
-      // A copy an older version left on the device (upgrade, spec section 9): RLS and the scorer
-      // trigger run before the unique check, so a row the server has is refused, not a duplicate.
-      // If the server has it, and nothing later here, there is nothing to rescue and nothing this device may write.
+      // RLS and the scorer trigger run before the unique check, so a row the server has is refused, not a duplicate.
       const found = await fetchById(doc[primaryPath]);
+      // With nothing of the row unsent, it is a copy of the server's whose download was cut: the server's wins, as below.
+      if (!("error" in found) && found.doc && (await options.push?.reporter?.isUnsent(doc[primaryPath])) === false) {
+        copiesOfServer.add(doc);
+        return docsEqual(found.doc, doc) ? { kind: "ok" } : { kind: "conflict", master: found.doc };
+      }
+      // A copy an older version left on the device (upgrade, spec section 9), marked as unsent: if the server has it,
+      // and nothing later here, there is nothing to rescue and nothing this device may write.
       if (!("error" in found) && found.doc && found.doc._deleted === doc._deleted && updatedAtMicros(doc) <= updatedAtMicros(found.doc)) {
         return { kind: "ok" };
       }

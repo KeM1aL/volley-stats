@@ -7,7 +7,7 @@ import type { FakeQuery } from "../fakes/fake-supabase";
 import { OtherDevice } from "../helpers/other-device";
 import { expectServerEqualsDevice } from "../helpers/test-device";
 import { holdsFor, sleep, waitFor } from "../helpers/wait";
-import { CLAIM, setupTwoScores, type BothRecords } from "./two-scores-helpers";
+import { CLAIM, setupTwoScores, TABLES, type BothRecords } from "./two-scores-helpers";
 
 /** The exit rule: what the server has is looked at before the first row leaves. Its requests read these columns only. */
 const isExitCheck = ({ columns }: { columns?: string }) => columns === "id, _deleted" || columns === "id, set_id, _deleted";
@@ -419,6 +419,26 @@ describe("rows whose download was cut by closing the app", () => {
     await waitFor(async () => (await t.liveHere("sets")).every((set) => set.home_score === 21), { message: "the server's version" });
     expect(t.live("sets").map((set) => set.home_score)).toEqual([21, 21]);
     expect(t.asked).toEqual([]);
+  });
+
+  it.each(["may score it", "may not write it"])("of a match another device scores, undone there since: shown as the server has them, and not sent again, for an account that %s", async (account) => {
+    const other = await t.otherRecord([4]);
+    await cutDownload(["matches", "sets", "player_stats", "score_points"]);
+    const last = t.live("score_points").find((point) => point.point_number === 4)!;
+    const undone = { _deleted: true, updated_at: new Date(Date.now() + 1000).toISOString() };
+    t.server.seed("score_points", { ...last, ...undone });
+    t.server.seed("player_stats", { ...t.server.row("player_stats", last.player_stat_id)!, ...undone });
+    if (account === "may not write it") for (const table of TABLES) t.server.denyWrites(table, () => true);
+    await t.reopenApp();
+    await waitFor(async () => (await t.pointsHere()).length === 3, { message: "the point undone here too" });
+    await waitFor(() => t.d.manager.awaitMatchInSync(t.matchId), { message: "nothing left to send" });
+    const sent = t.writes().length;
+    await sleep(300);
+    expect(t.writes()).toHaveLength(sent);
+    await vi.waitFor(() => expectServerEqualsDevice(t.d, t.matchId), { timeout: 3000 });
+    expect(await t.unsent()).toBe(0);
+    expect(t.asked).toEqual([]);
+    expect(t.holder()).toBe(other.deviceId);
   });
 
   it("a set scored without network on such a match isn't sent beside the one already there", async () => {
