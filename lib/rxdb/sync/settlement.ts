@@ -3,7 +3,7 @@ import { nativeSha256, type RxCollection, type RxDocumentData, type WithDeleted 
 import type { ScoringRules } from "@/lib/matches/set-winner";
 import type { LocalDatabase } from "../collections";
 import { storedRows } from "../stored-rows";
-import { docsEqual } from "./conflict-handler";
+import { docsEqual, updatedAtMicros } from "./conflict-handler";
 import { toLocalRow } from "./helper";
 import { eachTable, isLooseEvent, recordRows, type MatchRecord } from "./match-record";
 import { matchReplicationIdentifier } from "./match-sync";
@@ -166,6 +166,18 @@ export function unsentWork(server: MatchRecord, { rows, entries }: LocalRecord):
     const mine = rows[entry.table_name].find((row) => row.id === entry.doc_id);
     const theirs = server[entry.table_name].find((row) => row.id === entry.doc_id);
     return !!mine && !isOnServer(entry.table_name, mine, theirs);
+  });
+}
+
+/**
+ * Whether everything unsent here is only a copy of what the server has: every row is there, removed alike, and none is
+ * later here. An entry without a row is a write that never landed.
+ */
+export function isOlderCopy(server: MatchRecord, { rows, entries }: LocalRecord): boolean {
+  return entries.every((entry) => {
+    const mine = rows[entry.table_name].find((row) => row.id === entry.doc_id);
+    const theirs = server[entry.table_name].find((row) => row.id === entry.doc_id);
+    return !mine || (!!theirs && !mine._deleted === !theirs._deleted && updatedAtMicros(theirs) >= updatedAtMicros(mine));
   });
 }
 

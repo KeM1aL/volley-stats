@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { anEvent, USER_ID } from "../helpers/fixtures";
 import { testUser } from "../helpers/test-device";
 import { holdsFor, sleep, waitFor } from "../helpers/wait";
@@ -182,5 +182,31 @@ describe("another tab signed in with another account", () => {
     t.d.platform.foreground();
     await t.finishes([3]);
     expect(t.live("events").filter((event) => !event.set_id)).toHaveLength(1);
+  });
+});
+
+describe("a choice made in a tab whose session became another account's", () => {
+  const t = setupTwoScores();
+
+  it.each(["before the press", "before the claim", "before the replacement"])("sends nothing with it (%s)", async (when) => {
+    await t.twoScores([4], [3]);
+    const both = await t.bothRecords();
+    const { seen } = await t.read();
+    const switchSession = () => void (t.d.sessionUser = OTHER_USER);
+    if (when === "before the press") switchSession();
+    if (when === "before the claim") {
+      const add = t.d.manager.setAside.add.bind(t.d.manager.setAside);
+      vi.spyOn(t.d.manager.setAside, "add").mockImplementationOnce((score) => add(score).then(switchSession));
+    }
+    if (when === "before the replacement") t.server.onRpc = (name) => void (name === "claim_match_scorer" && switchSession());
+    await expect(t.d.manager.keepScore(t.matchId, "here", seen)).rejects.toThrow("no session");
+    expect(t.claims()).toBe(when === "before the replacement" ? 1 : 0);
+    expect(t.calls()).toEqual([]);
+    expect(t.onServer()).toEqual(both.theirs.score_points);
+    expect(await t.claimOf()).toBe("two-scores");
+    t.server.onRpc = null;
+    t.d.sessionUser = USER_ID;
+    expect(await t.keep("here")).toEqual({ kind: "kept" });
+    await t.expectNothingLost(both);
   });
 });

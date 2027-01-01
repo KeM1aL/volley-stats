@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SyncManager } from "@/lib/rxdb/sync/manager";
+import { toLocalRow } from "@/lib/rxdb/sync/helper";
 import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
-import { anEvent, aPlayerStat, aScorePoint, aSet, evenScore } from "../helpers/fixtures";
-import type { OtherDevice } from "../helpers/other-device";
+import { anEvent, aPlayerStat, aScorePoint, aSet, evenScore, USER_ID } from "../helpers/fixtures";
+import type { FakeQuery } from "../fakes/fake-supabase";
+import { OtherDevice } from "../helpers/other-device";
 import { expectServerEqualsDevice } from "../helpers/test-device";
 import { holdsFor, sleep, waitFor } from "../helpers/wait";
 import { CLAIM, setupTwoScores, type BothRecords } from "./two-scores-helpers";
@@ -218,6 +220,55 @@ describe("when the exit rule asks", () => {
     expect(t.asked).toEqual([]);
   });
 
+  describe("rows of another device written while this one is named all along", () => {
+    let setId: string;
+    const theirs = () => {
+      const stat = aPlayerStat(t.matchId, setId);
+      t.server.seed("player_stats", stat);
+      t.server.seed("score_points", aScorePoint(t.matchId, setId, 4, { player_stat_id: stat.id, ...evenScore(4) }));
+    };
+    const expectNothingLeft = async () => {
+      await t.until("two-scores");
+      await sleep(100);
+      expect(t.writes().filter((entry) => entry.status !== 0)).toEqual([]);
+    };
+    beforeEach(async () => {
+      await t.d.scoreMatch(t.matchId);
+      [setId] = await t.d.recordSets(t.matchId, [3]);
+      await t.d.settle(t.matchId);
+      t.server.log.length = 0;
+    });
+
+    it("while this account was signed out", async () => {
+      await t.d.manager.setUser(null);
+      await t.d.db.sets.findOne(setId).update({ $set: { home_score: 9 } });
+      theirs();
+      await t.signIn();
+      await expectNothingLeft();
+    });
+
+    it("before the app came back, its first answer arriving after that", async () => {
+      const real = (SyncManager.prototype as any).checkExit;
+      let answer!: () => void;
+      const late = new Promise<void>((resolve) => (answer = resolve));
+      const check = vi.spyOn(SyncManager.prototype as any, "checkExit").mockImplementation(async function (this: any, ...args: any[]) {
+        const isFirst = check.mock.calls.length === 1;
+        const result = await real.apply(this, args);
+        if (isFirst) await late;
+        return result;
+      });
+      t.d.platform.foreground();
+      await t.d.recordRally(t.matchId, setId, 4);
+      await waitFor(() => t.by("device-a").some((entry) => entry.table === "events" && isExitCheck(entry)), { message: "the first answer" });
+      await sleep(30);
+      theirs();
+      t.d.platform.foreground();
+      await sleep(30);
+      answer();
+      await expectNothingLeft();
+    });
+  });
+
   it("without an answer nothing leaves, and it is asked again", async () => {
     await t.d.scoreMatch(t.matchId);
     await waitFor(() => t.d.manager.awaitMatchInSync(t.matchId), { message: "the first download" });
@@ -286,6 +337,108 @@ describe("a device alone is never asked", () => {
   });
 });
 
+/** RxDB stores a downloaded row, then notes that the server has it: closing the app in between leaves it looking unsent. */
+describe("rows whose download was cut by closing the app", () => {
+  const t = setupTwoScores();
+  const check = () => t.by("device-a").filter((entry) => entry.table === "events" && isExitCheck(entry)).length;
+
+  /** The storage was erased; the match came in again, with these rows, and nothing noted about them. */
+  async function cutDownload(tables: readonly ("matches" | "sets" | "player_stats" | "score_points")[], patch: object = {}): Promise<void> {
+    await t.d.manager.destroy();
+    for (const table of tables) {
+      const collection = t.d.db[table] as any;
+      const rows = t.server.rows(table, (row) => row.match_id === t.matchId || row.id === t.matchId);
+      await collection.storageInstance.bulkWrite(
+        rows.map((row) => ({
+          document: { ...toLocalRow(collection, { ...row, ...patch }), _attachments: {}, _meta: { lwt: 0 }, _rev: "" },
+        })),
+        "test"
+      );
+    }
+    await t.d.manager.tracked.track(t.matchId, USER_ID);
+    t.server.log.length = 0;
+  }
+  const mine = () => new OtherDevice(t.server, t.matchId, "device-a", "Alex").fromScratch().recordSets([3, 2]);
+
+  it("aren't something to ask about: the rest comes in, and nothing is sent", async () => {
+    const before = mine();
+    await before.takeScoring();
+    await before.replace();
+    await cutDownload(["matches", "sets", "player_stats"]);
+    // The rest comes long after these rows are offered.
+    t.server.hang("score_points", (query) => query.op === "select");
+    await t.reopenApp();
+    await sleep(150);
+    expect(await t.claimOf()).toBeNull();
+    t.server.releaseHung();
+    await t.d.scoreMatch(t.matchId);
+    await waitFor(async () => (await t.pointsHere()).length === 5, { message: "the rest" });
+    expect(t.asked).toEqual([]);
+    expect(t.writes().filter((entry) => entry.status === 200 || entry.status === 201)).toEqual([]);
+    expect(check(), "nothing unsent, nothing to ask").toBe(0);
+    // The first change of this device is asked about in full.
+    const [set] = (await t.liveHere("sets")).filter((row) => row.set_number === 2);
+    await t.d.recordRally(t.matchId, set.id, 3);
+    await t.d.settle(t.matchId);
+    expect(check()).toBe(1);
+    expect(t.onServer()).toHaveLength(6);
+  });
+
+  it("say nothing of the next rows: the first change is asked about, whatever was let through before", async () => {
+    const before = mine();
+    await before.takeScoring();
+    await before.replace();
+    await cutDownload(["matches", "sets", "player_stats", "score_points"]);
+    await t.d.manager.tracked.setClaim(t.matchId, "held");
+    await t.reopenApp();
+    await sleep(200);
+    expect(check()).toBe(0);
+    const [set] = (await t.liveHere("sets")).filter((row) => row.set_number === 2);
+    await t.d.recordRally(t.matchId, set.id, 3);
+    await t.d.settle(t.matchId);
+    expect(check()).toBe(1);
+    expect(t.onServer()).toHaveLength(6);
+  });
+
+  it.each([
+    ["before the download", (query: FakeQuery) => query.op === "select" && query.ids().length === 0],
+    ["after it", (query: FakeQuery) => query.op === "insert"],
+  ])("give way to the server's version, whatever the clocks say, when they are offered %s", async (_, isLast) => {
+    const before = mine();
+    await before.takeScoring();
+    await before.replace();
+    // Changed on the server since, by a device whose clock is behind.
+    await cutDownload(["matches", "sets"], { updated_at: new Date(Date.now() + 3_600_000).toISOString() });
+    for (const { id } of t.live("sets")) t.server.seed("sets", { ...t.server.row("sets", id)!, home_score: 21 });
+    t.server.hang("sets", isLast as any);
+    await t.reopenApp();
+    await waitFor(() => t.server.hungCount > 0);
+    await sleep(100);
+    t.server.releaseHung();
+    await t.d.openMatch(t.matchId);
+    await waitFor(async () => (await t.liveHere("sets")).every((set) => set.home_score === 21), { message: "the server's version" });
+    expect(t.live("sets").map((set) => set.home_score)).toEqual([21, 21]);
+    expect(t.asked).toEqual([]);
+  });
+
+  it("a set scored without network on such a match isn't sent beside the one already there", async () => {
+    const before = mine();
+    await before.takeScoring();
+    await before.replace();
+    await cutDownload(["matches"]);
+    t.server.hang("sets", (query) => query.op === "select" && !isExitCheck(query));
+    await t.reopenApp();
+    await sleep(100);
+    t.d.goOffline();
+    await t.d.manager.claimMatchOffline(t.matchId);
+    await t.d.recordSets(t.matchId, [1]);
+    t.server.releaseHung();
+    t.d.goOnline();
+    await t.until("two-scores");
+    expect(t.live("sets").map((set) => set.set_number).sort()).toEqual([1, 2]);
+  });
+});
+
 describe("the note of a claim", () => {
   const t = setupTwoScores();
   const asking = async () => (await t.d.manager.tracked.entry(t.matchId))?.asking;
@@ -309,4 +462,39 @@ describe("the note of a claim", () => {
     expect(await asking()).toBeUndefined();
     expect(await t.pointsHere()).toHaveLength(3);
   });
+
+  it("comes back with the two scores when a choice fails, so that taking scoring by force still names the other device", async () => {
+    await t.twoScores([4], [3]);
+    const { seen } = await t.read();
+    t.server.loseNextResponse(CLAIM);
+    await expect(t.d.manager.keepScore(t.matchId, "here", seen)).rejects.toThrow();
+    expect(await asking()).toMatchObject({ over: { name: "Sam" } });
+    vi.spyOn(t.d.pending, "removeUnchanged").mockRejectedValueOnce(new Error("QuotaExceededError"));
+    await expect(t.d.manager.keepScore(t.matchId, "server", (await t.read()).seen)).rejects.toThrow("Quota");
+    expect(await t.claimOf()).toBe("two-scores");
+    expect(await asking(), "as it was").toMatchObject({ over: { name: "Sam" } });
+    expect((await t.read()).server.holder.name).toBe("Sam");
+  });
+
+  it("with a name, and nothing unsent here: the server's score is taken in before scoring goes on", async () => {
+    await shownThenTaken();
+    t.d.goOffline();
+    await t.d.manager.claimMatchOffline(t.matchId);
+    await t.until("pending-force");
+    t.d.goOnline();
+    await t.until("held");
+    expect(await t.pointsHere(), "the points recorded there meanwhile").toHaveLength(7);
+    expect(t.settled.some(({ rewritten }) => rewritten)).toBe(true);
+    expect(t.asked).toEqual([]);
+  });
+
+  /** This device shows 3 points, the other one goes on to 7, then scoring is taken and the answer is lost. */
+  async function shownThenTaken(): Promise<void> {
+    const other = await t.otherRecord([3]);
+    await t.d.openMatch(t.matchId);
+    await waitFor(async () => (await t.pointsHere()).length === 3, { message: "the first points" });
+    for (let n = 0; n < 4; n++) await other.scoreOnline();
+    t.server.loseNextResponse(CLAIM);
+    await expect(t.d.manager.takeScoring(t.matchId)).rejects.toThrow();
+  }
 });

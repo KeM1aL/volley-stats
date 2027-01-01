@@ -14,6 +14,23 @@ export async function hasSession(client: SupabaseClient<any>, userId?: string | 
     return !!data.session && (!userId || (data.session.user?.id ?? userId) === userId);
 }
 
+/** How many times in a row a small read is asked again at once. */
+const READS_AGAIN = 2;
+
+/**
+ * A small read that failed is asked again at once: with a bad connection, a row waiting for several answers would
+ * otherwise wait for the next retry each time one of them gets lost. `isFinal`: an answer, not a failure to get one.
+ */
+export async function insist<T>(read: () => Promise<T>, isFinal: (error: unknown) => boolean = () => false): Promise<T> {
+    for (let left = READS_AGAIN; ; left--) {
+        try {
+            return await read();
+        } catch (error) {
+            if (left === 0 || isFinal(error)) throw error;
+        }
+    }
+}
+
 export function addDocEqualityToQuery<RxDocType>(
     jsonSchema: RxJsonSchema<RxDocumentData<RxDocType>>,
     deletedField: string,

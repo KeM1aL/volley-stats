@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Side } from "@/lib/rxdb/sync/match-record";
-import { waitFor } from "../helpers/wait";
+import { sleep, waitFor } from "../helpers/wait";
 import { ids, setupTwoScores, TABLES, type BothRecords } from "./two-scores-helpers";
 
 /** What is left of both scores, and of scoring, when a step fails or can never be done. */
@@ -47,6 +47,100 @@ describe("two scores, when something fails", () => {
       await t.reopenApp();
       await t.until("two-scores");
       await expectUsable(both);
+    });
+  });
+
+  /** This device's score is put aside and its changes are not unsent any more; the other score couldn't be stored. */
+  describe("the other score was chosen, and there is no room left to store it", () => {
+    const full = () => Object.assign(new Error("QuotaExceededError"), { name: "QuotaExceededError" });
+    let both: BothRecords;
+    let seen: string;
+    let room: () => void;
+    async function stopped(who: string | null = "device-b"): Promise<void> {
+      await t.twoScores([4, 2], [3]);
+      if (!who) t.server.editAsWebsite("matches", t.matchId, { scorer_device_id: null });
+      both = await t.bothRecords();
+      ({ seen } = await t.read());
+      const collections = TABLES.map((table) => (t.d.db as any)[table].storageInstance);
+      const writes = collections.map((storage) => {
+        const real = storage.bulkWrite.bind(storage);
+        return vi.spyOn(storage, "bulkWrite").mockImplementation(async (rows: any, context: any) => {
+          if (context === "sync-settle") throw full();
+          return real(rows, context);
+        });
+      });
+      room = () => writes.forEach((write) => write.mockRestore());
+      await expect(t.d.manager.keepScore(t.matchId, "server", seen)).rejects.toThrow("Quota");
+      expect(await t.claimOf()).toBe("settling");
+      expect(await t.d.manager.isSettling(t.matchId)).toBe(true);
+      expect(await t.unsent()).toBe(0);
+      await t.expectNothingLost(both);
+    }
+    async function expectFinished(): Promise<void> {
+      expect(await t.pointsHere()).toEqual(t.onServer());
+      expect(t.onServer()).toEqual(both.theirs.score_points);
+      expect(t.calls(), "never the server's score replaced").toEqual([]);
+      await t.expectNothingLost(both);
+    }
+
+    it.each<[string, () => Promise<unknown>]>([
+      ["the same press", () => t.d.manager.keepScore(t.matchId, "server", seen)],
+      ["the other button, still on a screen", () => t.d.manager.keepScore(t.matchId, "here", seen)],
+      ["reading again", () => t.d.manager.readBothScores(t.matchId)],
+      ["the page's own 'try again'", () => t.d.manager.takeScoring(t.matchId)],
+    ])("%s goes on with that choice, and takes nothing from the device that scores", async (_, press) => {
+      await stopped();
+      await expect(press().then((result) => (result === "refresh-failed" ? Promise.reject(full()) : result))).rejects.toThrow("Quota");
+      expect(await t.claimOf(), "still no room").toBe("settling");
+      room();
+      await press();
+      expect(await t.claimOf()).toBe("lost");
+      expect(t.holder()).toBe("device-b");
+      expect(t.claims()).toBe(0);
+      await expectFinished();
+    });
+
+    it("a press goes on with that choice before anything else, even one that the server would refuse", async () => {
+      await stopped();
+      room();
+      t.server.dropFunction("replace_match_record");
+      await t.d.manager.keepScore(t.matchId, "here", seen).catch(() => null);
+      expect(await t.claimOf()).toBe("lost");
+      expect(await t.pointsHere()).toEqual(both.theirs.score_points);
+      await t.expectNothingLost(both);
+    });
+
+    it("nobody scores it: 'try again' asks for it, once the score is stored", async () => {
+      await stopped(null);
+      room();
+      expect(await t.d.manager.takeScoring(t.matchId)).toBe("reload");
+      expect(await t.claimOf()).toBe("held");
+      await expectFinished();
+    });
+
+    it("nobody scores it: the app coming back stores the score, and doesn't ask for scoring", async () => {
+      await stopped(null);
+      room();
+      t.d.platform.foreground();
+      await t.until(null);
+      await sleep(100);
+      expect(t.claims()).toBe(0);
+      await expectFinished();
+    });
+
+    it("without the server it can't be scored yet, and every try says so", async () => {
+      await stopped();
+      room();
+      t.d.goOffline();
+      expect(await t.d.manager.takeScoring(t.matchId)).toBe("refresh-failed");
+      await t.d.manager.claimMatchOffline(t.matchId);
+      expect(await t.claimOf()).toBe("settling");
+      await expect(t.d.startSet(t.matchId, { set_number: 3 })).rejects.toThrow();
+      await expect(t.d.manager.readBothScores(t.matchId)).rejects.toThrow();
+      t.d.goOnline();
+      await t.until("lost");
+      await waitFor(async () => (await t.pointsHere()).length === 3, { message: "the other score" });
+      await expectFinished();
     });
   });
 

@@ -32,6 +32,7 @@ import {
   hasOthersWork,
   hasUnsent,
   isAnswerLost,
+  isOlderCopy,
   markSent,
   readLocalRecord,
   readServerRecord,
@@ -46,7 +47,7 @@ import { SyncStates } from "./sync-state";
 import { docsEqual } from "./conflict-handler";
 import { applyDiscardPlan, planRejectedDiscard, type DiscardPlan } from "./discard-changes";
 import { DiscardBlockedError, WriteRefusedError } from "./errors";
-import { hasSession, toLocalRow } from "./helper";
+import { hasSession, insist, toLocalRow } from "./helper";
 import { toDocState } from "./replication-meta";
 import { isoToMicros } from "./timestamps";
 import {
@@ -154,6 +155,14 @@ function shared<T>(running: Map<string, Promise<T>>, matchId: string, start: () 
   return work;
 }
 
+/** What the server answered to the exit rule (SyncManager.mayLeave). */
+interface Exit {
+  /** `since`: when it named this device, read before the match's rows; null when it named another one, or nobody. */
+  answer: Promise<{ passes: boolean; since: string | null }>;
+  /** The server could not be reached since: the answer only holds if it still names this device since the same moment. */
+  inDoubt?: boolean;
+}
+
 /** Who recorded the other score, as far as this device knows. */
 const otherScorer = (entry: TrackedMatch | null): ScorerInfo | null => entry?.asking?.over ?? entry?.lostTo ?? null;
 
@@ -189,7 +198,7 @@ export class SyncManager {
   private readonly keeping = new Map<string, Promise<KeptScore>>();
   private readonly askingHolder = new Map<string, Promise<ScorerInfo>>();
   /** Whether the rows of a match may leave (mayLeave): what the server answered, until another device may have scored. */
-  private readonly exits = new Map<string, Promise<boolean>>();
+  private readonly exits = new Map<string, Exit>();
   private readonly deviceId: Promise<string>;
   /** Set by destroy(): nothing starts afterwards, and a pending syncMatch resolves false. */
   private readonly destroyed$ = new BehaviorSubject(false);
@@ -427,20 +436,29 @@ export class SyncManager {
 
   /**
    * The person takes scoring over, or back, to go on from the server's score. "two-scores": something is unsent here, so
-   * nothing was taken: the person chooses a score first. "refresh-failed": scoring is this device's but the server's
-   * score couldn't be read, so nothing can be scored yet; calling this again, or the next resume, finishes it. Throws
+   * nothing was taken: the person chooses a score first. "refresh-failed": the server's score couldn't be read, or
+   * stored, so nothing can be scored yet; calling this again, or the next resume, finishes it. Called for a choice or a
+   * takeover that stopped half way, it only finishes that: scoring isn't taken from another device. Throws
    * ScorerRpcError when the claim itself fails.
    */
   async takeScoring(matchId: string): Promise<ClaimFollowUp> {
     if (this.user && !(await this.trackFor(matchId, this.user.id))) return "not-claimed";
     const { db } = this.options;
+    const claimNow = async () => (await this.tracked.entry(matchId))?.claim ?? null;
+    const claim = await claimNow();
+    if (claim === "settling") {
+      await this.settle(matchId, true).catch((error) => console.warn(`[sync] match ${matchId}: finishing it failed`, error));
+      const now = await claimNow();
+      return now === "settling" ? "refresh-failed" : now === "two-scores" ? now : "reload";
+    }
+    if (claim === null) await this.takeOlderCopy(matchId);
     if (await hasUnsent(db, this.pendingChanges, matchId)) {
       const known = await this.tracked.entry(matchId);
       const other = await this.otherThanHere(await this.askHolder(matchId).catch(() => null));
       await this.exclusively(() => this.tracked.setClaim(matchId, "two-scores", other ?? otherScorer(known)));
       if (await this.readChoice(matchId).catch(() => true)) return "two-scores";
       // The server had it all: nothing is unsent, after all.
-      if ((await this.tracked.entry(matchId))?.claim === "held") return "reload";
+      if ((await claimNow()) === "held") return "reload";
     }
     await this.sendLooseEvents(matchId);
     const { claimed, holder } = await this.requestClaim(matchId, await this.otherThanHere(await this.askHolder(matchId)));
@@ -457,6 +475,7 @@ export class SyncManager {
 
   /** `over`: the device to take scoring from, only when a person asked to. Noted first: the answer may never come. */
   private async requestClaim(matchId: string, over: ScorerInfo | null): Promise<ClaimResult> {
+    await this.checkSession();
     await this.tracked.noteAsking(matchId, over);
     return claimMatchScorer(this.options.client, {
       matchId,
@@ -477,10 +496,7 @@ export class SyncManager {
   private settle(matchId: string, claiming: boolean): Promise<ClaimResult> {
     return shared(this.settling, `${matchId} ${claiming}`, async () => {
       const isUnsent = () => hasUnsent(this.options.db, this.pendingChanges, matchId);
-      // An interrupted choice or takeover, with something unsent: scoring goes on at once, before the server answers.
-      if ((await this.tracked.entry(matchId))?.claim === "settling" && (await isUnsent())) {
-        await this.enterTwoScores(matchId, null, "settling");
-      }
+      await this.finishSettling(matchId);
       const entry = await this.tracked.entry(matchId);
       const claim = entry?.claim ?? null;
       const holder = await this.askHolder(matchId);
@@ -503,10 +519,26 @@ export class SyncManager {
       if (!result.claimed) await this.leave(matchId, result.holder, claim);
       // Taken from another device without knowing it: what was recorded here since doesn't go on from that one's score.
       else if (takenFrom && isLeft) await this.enterTwoScores(matchId, takenFrom, claim);
+      else if (isLeft && claim === null && (await this.takeOlderCopy(matchId))) return result;
       else if (isLeft || (!takenFrom && answer.claimed && claim === "pending-force")) await this.hold(matchId, claim);
       else await this.takeServers(matchId, await this.readServerRecord(matchId, result.holder), claim);
       return result;
     });
+  }
+
+  /**
+   * A choice or a takeover that stopped half way, nothing unsent being left here: the match becomes the server's, whoever
+   * scores it. With something unsent, scoring goes on at once, before the server answers, and a person chooses.
+   */
+  private async finishSettling(matchId: string): Promise<void> {
+    if (!(await this.isSettling(matchId))) return;
+    if (await hasUnsent(this.options.db, this.pendingChanges, matchId)) await this.enterTwoScores(matchId, null, "settling");
+    else await this.takeServers(matchId, await this.readServerRecord(matchId), "settling");
+  }
+
+  /** Whether a choice or a takeover stopped half way: this device's score is put aside, or sent, and the other one isn't all here. */
+  async isSettling(matchId: string): Promise<boolean> {
+    return (await this.tracked.entry(matchId))?.claim === "settling";
   }
 
   /** The server names this device: its rows upload one by one, once they may leave (claimCheck). */
@@ -558,10 +590,11 @@ export class SyncManager {
       .catch((error) => console.debug(`[sync] match ${matchId}:`, error));
   }
 
+  /** Nothing when the claim changed since, or when nothing is unsent any more: another check took the server's score. */
   private async enterTwoScores(matchId: string, other: ScorerInfo | null, claimThen: ClaimState | null): Promise<void> {
     const changed = await this.exclusively(async () => {
       const entry = await this.tracked.entry(matchId);
-      if (entry?.claim !== claimThen) return false;
+      if (entry?.claim !== claimThen || !(await hasUnsent(this.options.db, this.pendingChanges, matchId))) return false;
       await this.tracked.setClaim(matchId, "two-scores", other ?? otherScorer(entry));
       return true;
     });
@@ -621,7 +654,9 @@ export class SyncManager {
             const changes = changesToServerRecord(server.rows, local);
             if (changes.size > 0) await settling();
             await takeServerRecord(db, this.pendingChanges, matchId, changes, local.entries);
-            await this.tracked.setClaim(matchId, other ? "lost" : server.holder.deviceId ? "held" : null, other);
+            // Never claimed here: this device only watched, and didn't lose anything.
+            const ours = server.holder.deviceId && !other ? "held" : null;
+            await this.tracked.setClaim(matchId, other && claimThen !== null ? "lost" : ours, other);
             this.settled$.next({ matchId, rewritten: changes.size > 0 });
             return true;
           } catch (error) {
@@ -638,9 +673,10 @@ export class SyncManager {
 
   /**
    * The two scores of the match as they are now. Null when there is nothing to choose any more: the state here is then up
-   * to date. Throws when the server can't be read.
+   * to date. Throws when the server can't be read, or when a choice made before still can't be finished (isSettling).
    */
   async readBothScores(matchId: string): Promise<BothScores | null> {
+    await this.finishSettling(matchId);
     const choice = await this.readChoice(matchId);
     if (!choice) return null;
     const { server, local, seen } = choice;
@@ -699,10 +735,12 @@ export class SyncManager {
   /**
    * The person keeps one of the two scores, named by `seen` as they saw them; the other one is put aside on this device
    * first. "changed": one of them is not what they saw any more, and none was kept. Throws when the server can't be read
-   * or refuses: nothing changed then, on either side. Stopped at any point, the match asks again.
+   * or refuses: nothing changed then, on either side, unless this device's score was already put aside (isSettling): any
+   * press then goes on with that choice. Stopped at any other point, the match asks again.
    */
   keepScore(matchId: string, side: Side, seen: string): Promise<KeptScore> {
     return shared(this.keeping, matchId, async () => {
+      await this.finishSettling(matchId);
       const isKept = side === "server" ? await this.keepServers(matchId, seen) : await this.keepHere(matchId, seen);
       return isKept ? { kind: "kept" } : { kind: "changed", scores: await this.readBothScores(matchId) };
     });
@@ -737,6 +775,7 @@ export class SyncManager {
     const { claimedAt } = server.holder;
     const isStillOurs = () => server.holder.deviceId === deviceId && server.holder.claimedAt === claimedAt;
     for (let calls = 0; calls < CALLS_PER_PRESS && isStillOurs(); calls++) {
+      await this.checkSession();
       if (!(await this.isToChoose(matchId)) || !(await replaceMatchRecord(client, deviceId, matchId, server, local))) return false;
       server = await this.readServerRecord(matchId);
       if (!isStillOurs()) break;
@@ -758,10 +797,15 @@ export class SyncManager {
     await this.setAside.add({ match_id: matchId, user_id: this.userId, side, summary: summarize(record), record });
   }
 
+  /** Another tab may have signed out, or in with another account: nothing of this account goes, or is asked, with that session. */
+  private async checkSession(): Promise<void> {
+    if (!(await hasSession(this.options.client, this.userId))) throw new Error("no session");
+  }
+
   private async sendLooseEvents(matchId: string): Promise<void> {
     const { db, client } = this.options;
     if (!(await this.isOwn(matchId))) return;
-    if (!(await hasSession(client, this.userId))) throw new Error("no session");
+    await this.checkSession();
     await sendLooseEvents(db, client, this.pendingChanges, matchId);
   }
 
@@ -846,8 +890,9 @@ export class SyncManager {
     for (const [matchId, { userId, claim }] of Object.entries(await this.tracked.get())) {
       if (userId !== user.id || claim === null) continue;
       if (claim !== "held") {
-        // A lost match is only taken back by the person. Offline: tried again on the next resume.
-        const outcome = await this.trySettling(matchId, claim !== "lost");
+        // Only what was scored here is asked for: a lost match is taken back by the person, and a choice made for another
+        // score isn't a claim. Offline: tried again on the next resume.
+        const outcome = await this.trySettling(matchId, claim === "pending-force");
         if (claim === "lost" && outcome === "settled") await this.wasReplaced(matchId).catch(() => false);
         continue;
       }
@@ -862,7 +907,13 @@ export class SyncManager {
 
   /** Who scores the match; asked once at a time (the five replications of a match ask together). */
   private askHolder(matchId: string): Promise<ScorerInfo> {
-    return shared(this.askingHolder, matchId, async () => getMatchScorer(this.options.client, matchId, await this.deviceId));
+    return shared(this.askingHolder, matchId, () => this.readHolder(matchId));
+  }
+
+  /** The same, for a caller that an answer to a question already on its way would mislead. */
+  private async readHolder(matchId: string): Promise<ScorerInfo> {
+    const deviceId = await this.deviceId;
+    return insist(() => getMatchScorer(this.options.client, matchId, deviceId), isClaimForbidden);
   }
 
   /**
@@ -935,13 +986,13 @@ export class SyncManager {
 
   /**
    * Older versions of the app put a score aside as `superseded` changes when another device took scoring. They are unsent
-   * work, and so is anything left unsent in a lost match, or in one whose choice was interrupted: a person chooses.
+   * work, and so is anything left unsent in a lost match: a person chooses.
    */
   private async reviveOldChanges(userId: string): Promise<void> {
     for (const [matchId, entry] of Object.entries(await this.tracked.get())) {
       if (entry.userId !== userId) continue;
       const isRevived = await this.pendingChanges.reviveSuperseded(matchId);
-      if (!isRevived && entry.claim !== "lost" && entry.claim !== "settling") continue;
+      if (!isRevived && entry.claim !== "lost") continue;
       if (await hasUnsent(this.options.db, this.pendingChanges, matchId)) {
         await this.tracked.setClaim(matchId, "two-scores", otherScorer(entry));
       }
@@ -992,7 +1043,8 @@ export class SyncManager {
         pullGate: this.pullGate,
         onOtherScorer: (id) => this.onOtherScorer(id),
         onUnreachable: (id) => {
-          this.exits.delete(id);
+          const exit = this.exits.get(id);
+          if (exit) exit.inDoubt = true;
           return this.tracked.recordedWithoutServer(id);
         },
         onSynced: (id) => this.syncStates.set(id, "synced"),
@@ -1057,30 +1109,61 @@ export class SyncManager {
   /**
    * The exit rule, whatever the claim and its history say: a row kept on this device only leaves without a press once
    * the server was asked what it has of the match. With the work of another device that this one never took in, nothing
-   * leaves and a person chooses. Asked before the first row, then again when the replications start, when the server
-   * could not be reached and when the app comes back: in between, the server refuses the other devices.
+   * leaves and a person chooses. Asked before the first row, then again when the replications start and when the app
+   * comes back: in between, the server refuses the other devices. Once it could not be reached, the answer holds only if
+   * the server still names this device since the moment it did then. With nothing unsent there is nothing to ask about: a
+   * row offered is a copy of the server's, whose download was cut. That says nothing of the next ones, so it isn't kept.
    */
   private async mayLeave(matchId: string): Promise<boolean> {
-    const asked = this.exits.get(matchId) ?? this.checkExit(matchId);
-    this.exits.set(matchId, asked);
-    const passes = await asked.catch(async (error) => {
-      console.debug(`[sync] match ${matchId}: what the server has of it isn't known`, error);
-      await this.tracked.recordedWithoutServer(matchId);
-      return false;
-    });
-    // Forgotten meanwhile: that answer is too old.
-    if (this.exits.get(matchId) !== asked) return passes && this.mayLeave(matchId);
+    if (!this.exits.has(matchId) && !(await hasUnsent(this.options.db, this.pendingChanges, matchId))) return true;
+    const kept = this.exits.get(matchId);
+    const exit: Exit = kept && !kept.inDoubt ? kept : { answer: this.checkExit(matchId, kept) };
+    this.exits.set(matchId, exit);
+    const passes = await exit.answer.then(
+      (answer) => answer.passes,
+      async (error) => {
+        console.debug(`[sync] match ${matchId}: what the server has of it isn't known`, error);
+        // Still to be confirmed.
+        if (kept && this.exits.get(matchId) === exit) this.exits.set(matchId, kept);
+        await this.tracked.recordedWithoutServer(matchId);
+        return false;
+      }
+    );
+    // Forgotten, or in doubt, meanwhile: that answer is too old.
+    if (this.exits.get(matchId) !== exit || exit.inDoubt) return passes && this.mayLeave(matchId);
     if (!passes) this.exits.delete(matchId);
     return passes;
   }
 
-  private async checkExit(matchId: string): Promise<boolean> {
+  /** `kept`: the answer from before the server could not be reached. */
+  private async checkExit(matchId: string, kept?: Exit): Promise<{ passes: boolean; since: string | null }> {
     const claim = (await this.tracked.entry(matchId))?.claim ?? null;
     const { db, client } = this.options;
-    if (!(await hasUnknownWork(db, client, this.pendingChanges, await this.deviceId, matchId))) return true;
-    const holder = await this.askHolder(matchId).catch(() => null);
-    await this.enterTwoScores(matchId, await this.otherThanHere(holder), claim);
-    return false;
+    const deviceId = await this.deviceId;
+    // Before the rows: a claim made while they are read gives another moment.
+    const holder = await this.readHolder(matchId).catch((error) => {
+      if (isClaimForbidden(error)) return null;
+      throw error;
+    });
+    const since = holder?.deviceId === deviceId ? holder.claimedAt : null;
+    const before = await kept?.answer.catch(() => null);
+    if (since && before?.passes && before.since === since) return before;
+    if (!(await hasUnknownWork(db, client, this.pendingChanges, deviceId, matchId))) return { passes: true, since };
+    if (claim !== null || !(await this.takeOlderCopy(matchId))) {
+      await this.enterTwoScores(matchId, holder && (await this.otherThanHere(holder)), claim);
+    }
+    return { passes: false, since: null };
+  }
+
+  /**
+   * A match never claimed here, whose rows an older version of the app left: nothing tells which of them it had sent.
+   * When the server has every one of them, removed alike, and none is later here, this device recorded nothing that the
+   * server lacks: it takes the server's score. False, having changed nothing, otherwise.
+   */
+  private async takeOlderCopy(matchId: string): Promise<boolean> {
+    if (!(await hasUnsent(this.options.db, this.pendingChanges, matchId))) return false;
+    const server = await this.readServerRecord(matchId);
+    return this.takeServers(matchId, server, null, (local) => isOlderCopy(server.rows, local));
   }
 
   /**
@@ -1101,8 +1184,8 @@ export class SyncManager {
       const other = await this.otherThanHere(holder);
       if (claim === "held" && other) await this.leave(matchId, other, claim);
       // The exit rule again, whoever is named: these rows may have been written since it was asked.
-      if (isUnsent) this.exits.delete(matchId);
-      const isAlone = !isUnsent || (await this.mayLeave(matchId));
+      this.exits.delete(matchId);
+      const isAlone = await this.mayLeave(matchId);
       // Rows left by an older version of the app (no claim) may be on the server already: their push tells.
       const isWaiting = !isRefused && other && (await this.pendingChanges.count({ matchId, statuses: ["pending"] })) > 0;
       if (isAlone && (await claimNow()) === claim && !isWaiting) return;
@@ -1127,13 +1210,11 @@ export class SyncManager {
       const claim = (await this.tracked.entry(matchId))?.claim ?? null;
       if (claim !== null && claim !== "held") return;
       try {
-        // Not askHolder: a question already on its way may have been answered before the refusal.
-        const holder = await getMatchScorer(this.options.client, matchId, await this.deviceId);
-        const other = await this.otherThanHere(holder);
+        const other = await this.otherThanHere(await this.readHolder(matchId));
         if (!other) return;
         this.exits.delete(matchId);
         if (claim) await this.leave(matchId, other, claim);
-        else await this.enterTwoScores(matchId, other, claim);
+        else if (!(await this.takeOlderCopy(matchId))) await this.enterTwoScores(matchId, other, claim);
       } catch (error) {
         // Not given up on a guess: the row is sent again, or the next resume tells.
         console.debug(`[sync] match ${matchId}: asking who scores it failed`, error);

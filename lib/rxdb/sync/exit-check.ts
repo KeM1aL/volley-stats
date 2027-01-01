@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { RxCollection } from "rxdb";
 import type { LocalDatabase } from "../collections";
+import { insist } from "./helper";
 import { recordRows } from "./match-record";
 import { matchReplicationIdentifier } from "./match-sync";
 import { pendingId, type PendingChanges } from "./pending-changes";
@@ -28,7 +29,9 @@ export async function hasUnknownWork(
   const unsent = new Set(local.entries.map((entry) => entry.id));
   const tables = ["sets", "player_stats", "score_points", "events"] as const;
   const [sets, player_stats, score_points, events] = await Promise.all(
-    tables.map((table) => readServerTable(client, deviceId, table, matchId, table === "sets" ? "id, _deleted" : "id, set_id, _deleted"))
+    tables.map((table) =>
+      insist(() => readServerTable(client, deviceId, table, matchId, table === "sets" ? "id, _deleted" : "id, set_id, _deleted"))
+    )
   );
   const server = { matches: [], sets, player_stats, score_points, events };
   const [theirs, mine] = [recordRows(server), recordRows(local.rows)];

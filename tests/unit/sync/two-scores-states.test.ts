@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { matchReplicationIdentifier } from "@/lib/rxdb/sync/match-sync";
+import { toDocState, writeAssumedStates } from "@/lib/rxdb/sync/replication-meta";
 import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
 import type { Row } from "../fakes/fake-supabase";
 import { aPlayerStat, aScorePoint, aSet, anEvent, evenScore, seedServerMatch, USER_ID } from "../helpers/fixtures";
@@ -458,6 +460,31 @@ describe("a match two devices may have scored", () => {
       expect(await t.bothRecords()).toEqual(both);
       expect(t.asked).toEqual([]);
       if (online) expect(await t.read()).toMatchObject({ here: { points: 4 }, server: { points: 3 } });
+    });
+
+    it("a point put aside in a set that is nowhere any more: refused in the end, and the person can discard it", async () => {
+      await t.d.scoreMatch(t.matchId);
+      await t.d.recordSets(t.matchId, [2]);
+      await t.d.settle(t.matchId);
+      t.d.goOffline();
+      const set = await t.d.startSet(t.matchId, { set_number: 2 });
+      await t.d.recordRally(t.matchId, set.id, 1);
+      await t.d.manager.destroy();
+      // Closed while that version was taking the other score: the set is removed, and what was in it is left.
+      await t.d.db.sets.findOne(set.id).remove();
+      const [removed] = await t.d.db.sets.storageInstance.findDocumentsById([set.id], true);
+      await writeAssumedStates(t.d.db, t.d.db.sets as any, matchReplicationIdentifier("sets", t.matchId), [toDocState(removed)]);
+      for (const doc of await t.d.pending.collection.find().exec()) {
+        if (doc.table_name === "sets" || doc.table_name === "matches") await doc.remove();
+        else await doc.incrementalPatch({ status: "superseded", error_code: "scorer_mismatch" });
+      }
+      await t.reopenApp();
+      t.d.goOnline();
+      await waitFor(async () => (await t.d.pending.count({ matchId: t.matchId, statuses: ["rejected"] })) === 2, { message: "both refused" });
+      expect(await t.claimOf(), "the match goes on").toBe("held");
+      expect(await t.d.manager.discardRejected(t.matchId)).toBe(2);
+      expect(await t.unsent()).toBe(0);
+      await expectServerEqualsDevice(t.d, t.matchId);
     });
 
     it("unsent rows without a claim meet nobody else's work: they upload when the match is opened to score", async () => {

@@ -183,7 +183,8 @@ export function setupTwoScores() {
       await api.until("held");
       await d.settle(matchId);
       api.expectOneWholeRecord(rallies);
-      await expectServerEqualsDevice(d, matchId);
+      // What the server made of a row (a default, its time) comes back with a later pull.
+      await vi.waitFor(() => expectServerEqualsDevice(d, matchId), { timeout: 5000, interval: 20 });
       expect(await api.unsent(), "nothing unsent").toBe(0);
     },
     /** Both scores, row by row, to compare with later. */

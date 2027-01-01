@@ -96,9 +96,9 @@ export class TrackedMatches {
     }));
   }
 
-  /** Puts the claim back as it was in this entry. */
-  restoreClaim(matchId: string, { claim, lostTo, asking }: TrackedMatch): Promise<void> {
-    return this.change(matchId, (entry) => ({ ...entry, claim, lostTo, ...(asking ? { asking } : {}) }));
+  /** Puts the claim back as it was in this entry, after `settling`: what was asked is still noted. */
+  restoreClaim(matchId: string, { claim, lostTo }: TrackedMatch): Promise<void> {
+    return this.change(matchId, (entry) => ({ ...entry, claim, lostTo }));
   }
 
   /** Before scoring is asked for. A name noted stays: that device may be the one it was taken from. */

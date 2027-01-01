@@ -1,5 +1,7 @@
 import type { RxStorageInstance } from "rxdb";
 import { describe, expect, it, vi } from "vitest";
+import { SyncManager } from "@/lib/rxdb/sync/manager";
+import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
 import type { Fault, Row } from "../fakes/fake-supabase";
 import { anEvent, aPlayerStat, aScorePoint, PLAYER_ID } from "../helpers/fixtures";
 import { OtherDevice } from "../helpers/other-device";
@@ -545,6 +547,66 @@ describe("keeping one of two scores", () => {
       expect(await t.keep(side)).toEqual({ kind: "kept" });
       expect(t.onServer()).toHaveLength(side === "here" ? 5 : 3);
       await t.expectNothingLost(both);
+    });
+  });
+
+  describe("with a second tab open", () => {
+    /** Another tab of the same app: its own manager on the same storage. */
+    async function secondTab(): Promise<SyncManager> {
+      const { db, pending, platform } = t.d;
+      const client = t.server.client({ online: () => t.d.online, userName: "Alex" });
+      const tab = new SyncManager({ db, client, platform: platform.platform, pending, waitForLeadership: false, retryTime: 50 });
+      await tab.setUser(testUser());
+      return tab;
+    }
+
+    it("a rally it records just before nobody can write any more isn't dropped", async () => {
+      await t.twoScores([4], [3]);
+      const { seen } = await t.read();
+      const set = await lastSet();
+      const real = TrackedMatches.prototype.setClaim;
+      let point = "";
+      vi.spyOn(TrackedMatches.prototype, "setClaim").mockImplementation(async function (this: TrackedMatches, ...args) {
+        if (args[1] === "settling" && !point) point = (await t.d.recordRally(t.matchId, set.id, 5)).point.id;
+        return real.apply(this, args);
+      });
+      expect(await t.d.manager.keepScore(t.matchId, "server", seen)).toMatchObject({ kind: "changed" });
+      expect(point).not.toBe("");
+      expect(await t.pointsHere()).toContain(point);
+      expect(await t.claimOf()).toBe("two-scores");
+    });
+
+    it.each(["before its claim", "during its claim"])("only one of two opposite choices applies: the other is stopped %s", async (when) => {
+      await t.twoScores([4], [3]);
+      const both = await t.bothRecords();
+      const tab = await secondTab();
+      const { seen } = await t.read();
+      let goOn: () => void = () => t.server.releaseHung();
+      let isStopped = () => t.server.hungCount > 0;
+      if (when === "during its claim") t.server.hang(CLAIM);
+      else {
+        const waiting = new Promise<void>((resolve) => (goOn = resolve));
+        const add = t.d.manager.setAside.add.bind(t.d.manager.setAside);
+        let stored = false;
+        isStopped = () => stored;
+        vi.spyOn(t.d.manager.setAside, "add").mockImplementation(async (score) => {
+          await add(score);
+          stored = true;
+          await waiting;
+        });
+      }
+      const here = t.d.manager.keepScore(t.matchId, "here", seen).catch((error) => error);
+      await waitFor(isStopped, { message: "stopped" });
+      const shown = (await tab.readBothScores(t.matchId))!;
+      expect(await tab.keepScore(t.matchId, "server", shown.seen)).toEqual({ kind: "kept" });
+      goOn();
+      expect(await here).not.toEqual({ kind: "kept" });
+      await sleep(100);
+      expect(t.onServer(), "the score kept").toEqual(both.theirs.score_points);
+      expect(t.calls()).toEqual([]);
+      if (when === "before its claim") expect(t.holder(), "nor is scoring taken").toBe("device-b");
+      await t.expectNothingLost(both);
+      await tab.destroy();
     });
   });
 
