@@ -65,7 +65,7 @@ export const matchRowConflictHandler: RxConflictHandler<any> = {
   isEqual: matchConflictHandler.isEqual,
   resolve: async (input, context) => {
     const { newDocumentState: mine, assumedMasterState: known, realMasterState: theirs } = input;
-    if (!known) return matchConflictHandler.resolve(input, context);
+    if (!known || copiesOfServer.has(mine)) return matchConflictHandler.resolve(input, context);
     const merged: Record<string, unknown> = { ...theirs };
     for (const field of Object.keys(mine)) {
       if (!SCORE_FIELDS.has(field) && docsEqual({ value: mine[field] }, { value: known[field] })) continue;

@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SyncManager } from "@/lib/rxdb/sync/manager";
+import { docsEqual } from "@/lib/rxdb/sync/conflict-handler";
 import { toLocalRow } from "@/lib/rxdb/sync/helper";
+import { toDocState } from "@/lib/rxdb/sync/replication-meta";
 import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
+import { MATCH_COLLECTIONS } from "@/lib/rxdb/sync/types";
 import { anEvent, aPlayerStat, aScorePoint, aSet, evenScore, USER_ID } from "../helpers/fixtures";
 import type { FakeQuery } from "../fakes/fake-supabase";
 import { OtherDevice } from "../helpers/other-device";
@@ -402,7 +405,7 @@ describe("rows whose download was cut by closing the app", () => {
 
   it.each([
     ["before the download", (query: FakeQuery) => query.op === "select" && query.ids().length === 0],
-    ["after it", (query: FakeQuery) => query.op === "insert"],
+    ["after it", (query: FakeQuery) => query.op === "select" && query.ids().length > 0],
   ])("give way to the server's version, whatever the clocks say, when they are offered %s", async (_, isLast) => {
     const before = mine();
     await before.takeScoring();
@@ -418,6 +421,7 @@ describe("rows whose download was cut by closing the app", () => {
     await t.d.openMatch(t.matchId);
     await waitFor(async () => (await t.liveHere("sets")).every((set) => set.home_score === 21), { message: "the server's version" });
     expect(t.live("sets").map((set) => set.home_score)).toEqual([21, 21]);
+    expect(t.writes()).toEqual([]);
     expect(t.asked).toEqual([]);
   });
 
@@ -432,13 +436,79 @@ describe("rows whose download was cut by closing the app", () => {
     await t.reopenApp();
     await waitFor(async () => (await t.pointsHere()).length === 3, { message: "the point undone here too" });
     await waitFor(() => t.d.manager.awaitMatchInSync(t.matchId), { message: "nothing left to send" });
-    const sent = t.writes().length;
     await sleep(300);
-    expect(t.writes()).toHaveLength(sent);
+    expect(t.writes()).toEqual([]);
     await vi.waitFor(() => expectServerEqualsDevice(t.d, t.matchId), { timeout: 3000 });
     expect(await t.unsent()).toBe(0);
     expect(t.asked).toEqual([]);
     expect(t.holder()).toBe(other.deviceId);
+  });
+
+  const CHANGES: Record<(typeof MATCH_COLLECTIONS)[number], [object, object]> = {
+    matches: [{ location: "First gym" }, { location: "Second gym" }],
+    sets: [{ home_score: 20 }, { home_score: 21 }],
+    player_stats: [{ position: "p2" }, { position: "p3" }],
+    score_points: [{ home_score: 20 }, { _deleted: true }],
+    events: [{ comment: "first" }, { comment: "second" }],
+  };
+  /** This device knew a row; a first change was downloaded, and the app closed before it was noted; then a second one. */
+  async function cutUpdate(table: (typeof MATCH_COLLECTIONS)[number]): Promise<string> {
+    const [setId] = t.live("sets").map((set) => set.id);
+    t.server.seed("events", anEvent(t.matchId, setId));
+    await t.d.openMatch(t.matchId);
+    await waitFor(async () => (await t.liveHere("events")).length === 1, { message: "the first download" });
+    await waitFor(() => t.d.manager.awaitMatchInSync(t.matchId), { message: "in sync" });
+    await t.d.manager.destroy();
+    const id = table === "matches" ? t.matchId : t.live(table)[0].id;
+    const change = (n: 0 | 1) => t.server.seed(table, { ...t.server.row(table, id)!, ...CHANGES[table][n], updated_at: new Date(Date.now() + n).toISOString() });
+    change(0);
+    const { storageInstance } = t.d.db[table] as any;
+    const [previous] = await storageInstance.findDocumentsById([id], true);
+    const document = { ...previous, ...toLocalRow(t.d.db[table] as any, t.server.row(table, id)!) };
+    expect((await storageInstance.bulkWrite([{ previous, document }], "test")).error).toEqual([]);
+    change(1);
+    t.server.log.length = 0;
+    return id;
+  }
+  const expectServers = async (table: (typeof MATCH_COLLECTIONS)[number], id: string) => {
+    const stored = async () => (await (t.d.db[table] as any).storageInstance.findDocumentsById([id], true))[0];
+    await waitFor(async () => docsEqual(toLocalRow(t.d.db[table] as any, t.server.row(table, id)!), toDocState(await stored())), { message: "the server's version" });
+    await sleep(200);
+    expect(t.server.row(table, id)).toMatchObject(CHANGES[table][1]);
+    expect(t.writes(), "nothing recorded here, nothing written").toEqual([]);
+    expect(await t.unsent()).toBe(0);
+    expect(t.asked).toEqual([]);
+  };
+
+  describe.each(MATCH_COLLECTIONS)("changed twice on the server, the first change being the one cut: %s", (table) => {
+    it.each([
+      ["may write it", "another device"],
+      ["may write it", "nobody"],
+      ["may not write it", "another device"],
+      ["may not write it", "nobody"],
+    ])("a phone that only watches, whose account %s, %s being named", async (account, named) => {
+      await t.otherRecord([4]);
+      if (named === "nobody") t.server.editAsWebsite("matches", t.matchId, { scorer_device_id: null });
+      const id = await cutUpdate(table);
+      if (account === "may not write it") {
+        for (const name of MATCH_COLLECTIONS) {
+          t.server.denyWrites(name, () => true);
+          t.server.hideFromUpdates(name, () => true);
+        }
+      }
+      await t.reopenApp();
+      await expectServers(table, id);
+    });
+
+    it("the device that scores the match, alone", async () => {
+      const before = mine();
+      await before.takeScoring();
+      await before.replace();
+      await t.d.scoreMatch(t.matchId);
+      const id = await cutUpdate(table);
+      await t.reopenApp();
+      await expectServers(table, id);
+    });
   });
 
   it("a set scored without network on such a match isn't sent beside the one already there", async () => {

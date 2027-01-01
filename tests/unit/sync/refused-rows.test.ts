@@ -255,6 +255,21 @@ describe("a refused change", () => {
     await waitFor(async () => (await stored("sets")).home_score === 5, { message: "the next versions come in again" });
   });
 
+  it("two changes in the same millisecond, the second one while the first is on its way: both are sent", async () => {
+    const now = new Date().toISOString();
+    const clock = vi.spyOn(Date.prototype, "toISOString").mockReturnValue(now);
+    let held = 0;
+    server.hang("sets", (request) => (request as unknown as FakeQuery).op === "update" && held++ === 0);
+    await d.db.sets.findOne(ids.sets).update({ $set: { home_score: 7 } });
+    await waitFor(() => server.hungCount > 0, { message: "the first change" });
+    await d.db.sets.findOne(ids.sets).update({ $set: { home_score: 8 } });
+    clock.mockRestore();
+    server.releaseHung();
+    await waitFor(() => server.row("sets", ids.sets)!.home_score === 8, { message: "the second change" });
+    await d.settle(matchId);
+    expect((await stored("sets")).home_score).toBe(8);
+  });
+
   it("edited again after the refusal: the new version goes, and the older one never comes back", async () => {
     REFUSALS["403"](server, "sets");
     await change("sets", "changed");

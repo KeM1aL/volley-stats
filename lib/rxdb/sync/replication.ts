@@ -71,12 +71,26 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     return { doc: data && data.length === 1 ? toLocalRow(collection, data[0]) : null };
   }
 
-  /** Asked last of all before each request that writes: null when the row may go. */
-  async function heldBack(doc: WithDeleted<any>, follower: RowFollower): Promise<WriteOutcome | null> {
+  /**
+   * Asked last of all before each request that writes: null when the row may go. A row of which nothing is unsent isn't
+   * written: the server's version is read, and taken. Unless the server doesn't have it, or still has the version known
+   * here: it was changed on this device then, in the same moment as a version just sent, whose entry went with it.
+   */
+  async function heldBack(doc: WithDeleted<any>, follower: RowFollower, assumed?: WithDeleted<any>): Promise<WriteOutcome | null> {
     // First: a session that has to be renewed takes its time.
     if (!(await hasSession(client, options.userId))) return { kind: "error", error: NO_SESSION, status: 401, phase: "update" };
-    const kind = await follower(doc);
-    return kind === "send" ? null : { kind };
+    let kind = await follower(doc);
+    if (kind === "copy") {
+      const found = await fetchById(doc[primaryPath]);
+      if ("error" in found) return { kind: "error", error: found.error, status: found.status, phase: "update" };
+      if (found.doc && docsEqual(found.doc, doc)) return { kind: "ok" };
+      if (found.doc && !docsEqual(found.doc, assumed)) {
+        copiesOfServer.add(doc);
+        return { kind: "conflict", master: found.doc };
+      }
+      kind = await follower(doc);
+    }
+    return kind === "send" || kind === "copy" ? null : { kind };
   }
 
   async function insert(doc: WithDeleted<any>, follower: RowFollower): Promise<WriteOutcome> {
@@ -85,15 +99,10 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     const { error, status } = await withDevice(client.from(tableName).insert(doc));
     if (!error) return { kind: "ok" };
     if (WRITE_REFUSED_CODES.has(error.code ?? "") && !(await options.push?.reporter?.createdHere(doc[primaryPath]))) {
-      // RLS and the scorer trigger run before the unique check, so a row the server has is refused, not a duplicate.
+      // A copy an older version left on the device (upgrade, spec section 9), marked as unsent: RLS and the scorer
+      // trigger run before the unique check, so a row the server has is refused, not a duplicate.
+      // If the server has it, and nothing later here, there is nothing to rescue and nothing this device may write.
       const found = await fetchById(doc[primaryPath]);
-      // With nothing of the row unsent, it is a copy of the server's whose download was cut: the server's wins, as below.
-      if (!("error" in found) && found.doc && (await options.push?.reporter?.isUnsent(doc[primaryPath])) === false) {
-        copiesOfServer.add(doc);
-        return docsEqual(found.doc, doc) ? { kind: "ok" } : { kind: "conflict", master: found.doc };
-      }
-      // A copy an older version left on the device (upgrade, spec section 9), marked as unsent: if the server has it,
-      // and nothing later here, there is nothing to rescue and nothing this device may write.
       if (!("error" in found) && found.doc && found.doc._deleted === doc._deleted && updatedAtMicros(doc) <= updatedAtMicros(found.doc)) {
         return { kind: "ok" };
       }
@@ -105,13 +114,11 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     if (!found.doc) return { kind: "error", error, status, phase: "insert" };
     // An earlier attempt was committed but its response was lost.
     if (docsEqual(found.doc, doc)) return { kind: "ok" };
-    // With nothing of the row unsent, it is a copy of the server's that this device hadn't noted as such.
-    if ((await options.push?.reporter?.isUnsent(doc[primaryPath])) === false) copiesOfServer.add(doc);
     return { kind: "conflict", master: found.doc };
   }
 
   async function update(doc: WithDeleted<any>, assumed: WithDeleted<any>, follower: RowFollower): Promise<WriteOutcome> {
-    const held = await heldBack(doc, follower);
+    const held = await heldBack(doc, follower, assumed);
     if (held) return held;
     const id = doc[primaryPath] as string;
     const row: Record<string, unknown> = flatClone(doc);
@@ -152,10 +159,9 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     return { kind: "conflict", master: found.doc };
   }
 
-  // The last version of each row this device uploaded, and in what order with the reads: a slow read can hold an older
-  // one, which RxDB would put back on the device once it has recorded the upload.
+  // When each row was last uploaded by this device, in order with the reads.
   let step = 0;
-  const uploaded = new Map<string, { step: number; doc: WithDeleted<any> }>();
+  const uploadedAt = new Map<string, number>();
 
   /**
    * This device's version of the rows the server refused, given to RxDB in place of a downloaded one. RxDB skips a row
@@ -174,7 +180,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
         async handler(lastCheckpoint, batchSize) {
           let query = client.from(tableName).select("*");
           if (options.pull?.queryBuilder) query = options.pull.queryBuilder(query) ?? query;
-          if (lastCheckpoint) {
+          if (lastCheckpoint?.modified) {
             const { modified, id } = lastCheckpoint;
             query = query.or(
               `"${MODIFIED_FIELD}".gt.${modified},and("${MODIFIED_FIELD}".eq.${modified},"${primaryPath}".gt.${id})`
@@ -190,16 +196,16 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
           const rows = (data ?? []) as Record<string, any>[];
           // After the read, and also when it brought nothing: the first pull must not count as done while it is closed.
           await options.pull?.gate?.(rows);
-          const last = lastOfArray(rows);
           // Last of all, as a row may be refused while the read or the gate is under way.
           const kept = await refusedHere(rows.map((row) => row[primaryPath]));
+          // A row this device uploaded during the read came back older than the upload, and would be put back here, or newer,
+          // and nothing tells which. It is left out, the checkpoint stays before it, and it is read again after the uploads.
+          const isOvertaken = (row: Record<string, any>) => (uploadedAt.get(row[primaryPath]) ?? 0) > readStep;
+          const overtaken = rows.findIndex(isOvertaken);
+          if (overtaken >= 0) state.reSync();
+          const last = overtaken < 0 ? lastOfArray(rows) : rows[overtaken - 1];
           return {
-            documents: rows.map((row) => {
-              const mine = kept.get(row[primaryPath]);
-              if (mine) return mine;
-              const upload = uploaded.get(row[primaryPath]);
-              return upload && upload.step > readStep ? upload.doc : toLocalRow(collection, row);
-            }),
+            documents: rows.filter((row) => !isOvertaken(row)).map((row) => kept.get(row[primaryPath]) ?? toLocalRow(collection, row)),
             checkpoint: last ? { id: last[primaryPath], modified: last[MODIFIED_FIELD] } : lastCheckpoint,
           };
         },
@@ -259,7 +265,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               ? await update(doc, row.assumedMasterState as WithDeleted<any>, follower)
               : await insert(doc, follower);
             if (outcome.kind === "ok") {
-              uploaded.set(id, { step: ++step, doc });
+              uploadedAt.set(id, ++step);
               settled.set(id, docState);
               continue;
             }

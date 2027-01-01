@@ -43,9 +43,10 @@ export interface PushGate {
 /**
  * Whether a row that was allowed to leave still has to, asked last of all before each request that writes it: an answer
  * may have been slow, or the tab asleep. "given-up": this version isn't this device's any more, a person chose so.
+ * "copy": nothing of it is unsent, it is the server's own (its download was cut).
  * "wait": the replication was stopped, or nothing tells yet.
  */
-export type RowFollower = (doc: WithDeleted<any>) => Promise<"send" | "wait" | "given-up">;
+export type RowFollower = (doc: WithDeleted<any>) => Promise<"send" | "copy" | "wait" | "given-up">;
 
 export interface PushReporter {
   rejected(doc: WithDeleted<any>, error: ClassifiedError, opts: { neverUploaded: boolean }): Promise<void>;
@@ -63,8 +64,6 @@ export interface PushReporter {
    * Otherwise an insert is a copy an older version left on the device (the upgrade's rescue).
    */
   createdHere(docId: string): Promise<boolean>;
-  /** Whether this device has a version of the row that the server doesn't have yet. */
-  isUnsent(docId: string): Promise<boolean>;
 }
 
 export interface SupabaseReplicationOptions {

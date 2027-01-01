@@ -141,9 +141,9 @@ describe("a row that was allowed to leave, just before it does", () => {
     expect(await (await follow())(doc), "a copy too").toBe("wait");
   });
 
-  it("goes without an entry when it is what is stored here: a copy of the server's", async () => {
+  it("is a copy of the server's without an entry, when it is what is stored here", async () => {
     await forget();
-    expect(await (await follow())(doc)).toBe("send");
+    expect(await (await follow())(doc)).toBe("copy");
   });
 
   it("waits once the match's replications were stopped", async () => {

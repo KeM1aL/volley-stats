@@ -104,7 +104,7 @@ export function createRowFollower({ table, matchId, collection, pending, claim, 
       if (!stored || !docsEqual(toDocState(stored), doc)) return "given-up";
       // Without an entry from the start, it is a copy of the server's whose download was cut. With one until now, either it
       // was sent, or it is being given up: the entries go first.
-      return unsent.has(doc.id) || !holds ? "wait" : "send";
+      return unsent.has(doc.id) || !holds ? "wait" : "copy";
     };
     return async (doc) => {
       const first = await look(doc);
