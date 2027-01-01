@@ -34,15 +34,20 @@ export function updatedAtMicros(doc: { updated_at?: unknown }): number {
   return isoToMicros(doc.updated_at) ?? 0;
 }
 
+/** Rows offered for sending of which nothing is unsent: by the object itself, which RxDB hands over as it is. */
+export const copiesOfServer = new WeakSet<object>();
+
 /**
  * One scoring device per match (spec section 3):
  * - the device knew a previous server version → the device's version wins;
  * - no record of the server version (retry after an interrupted push, first
- *   push after the upgrade) → the later `updated_at` wins, ties to the server.
+ *   push after the upgrade) → the later `updated_at` wins, ties to the server;
+ * - nothing unsent here (a download cut before it was noted) → the server's, whatever the times.
  */
 export const matchConflictHandler: RxConflictHandler<any> = {
   isEqual: (a, b) => docsEqual(a, b),
   resolve: async ({ newDocumentState, assumedMasterState, realMasterState }) => {
+    if (copiesOfServer.has(newDocumentState)) return realMasterState;
     if (assumedMasterState) return newDocumentState;
     return updatedAtMicros(newDocumentState) > updatedAtMicros(realMasterState) ? newDocumentState : realMasterState;
   },

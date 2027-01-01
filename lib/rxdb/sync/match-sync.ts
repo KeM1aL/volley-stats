@@ -164,6 +164,7 @@ export class MatchSync {
         const entry = await pending.get(table, docId);
         return !!entry && (entry.is_insert || entry.never_uploaded);
       },
+      isUnsent: async (docId) => (await pending.get(table, docId)) !== null,
     };
   }
 }

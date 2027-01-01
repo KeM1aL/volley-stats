@@ -9,7 +9,7 @@ import { createFakeServer } from "../helpers/server";
 import { aSet, seedServerMatch, seedTeams } from "../helpers/fixtures";
 import { holdsFor, sleep, waitFor } from "../helpers/wait";
 
-function recordingReporter(neverUploaded = new Set<string>(), notCreatedHere = new Set<string>()) {
+function recordingReporter(neverUploaded = new Set<string>(), notCreatedHere = new Set<string>(), isUnsent = true) {
   const calls = {
     rejected: [] as Array<{ id: string; code: string; neverUploaded: boolean }>,
     otherScorer: 0,
@@ -32,6 +32,7 @@ function recordingReporter(neverUploaded = new Set<string>(), notCreatedHere = n
     },
     neverUploaded: async (id) => neverUploaded.has(id),
     createdHere: async (id) => !notCreatedHere.has(id),
+    isUnsent: async () => isUnsent,
   };
   return { reporter, calls };
 }

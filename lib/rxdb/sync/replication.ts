@@ -9,7 +9,7 @@ import {
 } from "rxdb";
 import { RxDBLeaderElectionPlugin } from "rxdb/plugins/leader-election";
 import { RxReplicationState, startReplicationOnLeaderShip } from "rxdb/plugins/replication";
-import { docsEqual } from "./conflict-handler";
+import { docsEqual, copiesOfServer } from "./conflict-handler";
 import { classifyPushError, countsTowardsAttemptLimit, MAX_TEMPORARY_ATTEMPTS, type PostgrestLikeError } from "./errors";
 import { addDocEqualityToQuery, hasSession, POSTGRES_INSERT_CONFLICT_CODE, toLocalRow } from "./helper";
 import type { SupabaseCheckpoint, SupabaseReplicationOptions } from "./types";
@@ -84,7 +84,10 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     // Duplicate on another unique constraint, or a row this user can't read.
     if (!found.doc) return { kind: "error", error, status, phase: "insert" };
     // An earlier attempt was committed but its response was lost.
-    return docsEqual(found.doc, doc) ? { kind: "ok" } : { kind: "conflict", master: found.doc };
+    if (docsEqual(found.doc, doc)) return { kind: "ok" };
+    // With nothing of the row unsent, it is a copy of the server's that this device hadn't noted as such.
+    if ((await options.push?.reporter?.isUnsent(doc[primaryPath])) === false) copiesOfServer.add(doc);
+    return { kind: "conflict", master: found.doc };
   }
 
   async function update(doc: WithDeleted<any>, assumed: WithDeleted<any>): Promise<WriteOutcome> {

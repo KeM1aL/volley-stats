@@ -52,6 +52,8 @@ export interface PushReporter {
    * Otherwise an insert is a copy an older version left on the device (the upgrade's rescue).
    */
   createdHere(docId: string): Promise<boolean>;
+  /** Whether this device has a version of the row that the server doesn't have yet. */
+  isUnsent(docId: string): Promise<boolean>;
 }
 
 export interface SupabaseReplicationOptions {
