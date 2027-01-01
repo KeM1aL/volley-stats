@@ -92,7 +92,8 @@ Design: [docs/superpowers/specs/2026-10-07-offline-sync-reliability-design.md](.
 - A batch stops at the first row that must wait (for a parent insert or for an offline claim); the remaining rows are retried with the batch.
 - Rows that reached a final outcome (uploaded, rejected) are not sent or reported again when their batch is retried.
 - A pull that read a row before this device uploaded a newer version of it gives RxDB the uploaded version: otherwise a slow pull would put the older one back.
-- Conflicts on match data: if the device knew a previous server version, the device wins; otherwise the later `updated_at` wins. They only concern versions of a row this device may write: two scores never meet there. On the match row, only the score (`status`, `home_score`, `away_score`, always this device's: a point won, undone and won again comes back to the value the server had before the undo) and what this device changed since the version it knew replace the server's, and the players added late on both sides are kept (`matchRowConflictHandler`).
+- Conflicts on match data: if the device knew a previous server version, the device wins; otherwise the later `updated_at` wins; a row of which nothing is unsent always gives way to the server's (below). They only concern versions of a row this device may write: two scores never meet there. On the match row, only the score (`status`, `home_score`, `away_score`, always this device's: a point won, undone and won again comes back to the value the server had before the undo) and what this device changed since the version it knew replace the server's, and the players added late on both sides are kept (`matchRowConflictHandler`).
+- RxDB stores a downloaded row, then notes that the server has it. Closed in between, the app offers that row for sending although nothing of it is unsent: it goes through the gate without a question, is never written over the server's, and the server's version is taken, whatever the times (`copiesOfServer`).
 - Errors: network/auth/server errors retry forever without counting; `parent_missing`/unknown errors count, and are rejected after 20 attempts (`too_many_attempts`). These permanent errors are rejected at once: `rls`, `invalid_data`, `schema_mismatch`, `duplicate` (unique violation), `reference_missing` (a foreign key to a table outside the match), `deleted_on_server` (the row is gone from the server) and `parent_rejected` (the parent row was rejected, so its children are rejected with it and re-queued with it on **Retry**). A rejected row never blocks later rows, except as a rejected unsent parent insert. `scorer_mismatch` rejects nothing: the row waits, and the device asks who scores.
 - Rejected rows stay in `pending_changes` with a reason; the badge's **Retry** re-queues them (an entry whose row is gone from the device entirely is dropped with a warning).
 - **Discarding rejected rows** (`SyncManager.discardRejected(matchId?)`, used by the account deletion card): `planRejectedDiscard` + `applyDiscardPlan` in `discard-changes.ts`: each rejected row becomes the server's version, or a local tombstone that is never pushed, the replication meta is set to the same state, and the entries are deleted. It stops the affected matches' replications, reads the server's version of every refused row (bounded by 15 s, `DISCARD_TIMEOUT_MS`, the request is aborted), and only then writes, locally; the replications restart whatever happened. Before writing, the local rows are read, then the entries' status straight from storage (not the document cache); only rows whose entry is still rejected are written, against the rows read, and an entry is deleted only if unchanged since it was read. Because the pending hook marks an entry before its row is written, an edit made meanwhile is either seen as pending (left alone) or makes the write conflict (left as it is). This relies on that mark-then-write order; rows and entries are separate collections, so it is not one atomic step. Pending entries are never touched. Leader tab only (it waits up to 5 s to lead). Failures change nothing: `DiscardBlockedError` (`other-tab`: another tab leads, the card says to close the other tabs; `timeout`) or the server's error.
@@ -110,9 +111,13 @@ Design: [docs/superpowers/specs/2026-10-07-offline-sync-reliability-design.md](.
 
 - *Another device's work*: a live row, in a live set, whose id this device never had, live or removed; or a row live here and removed on the server (or the other way round) when that isn't the last state this device knew of it (its replication state tells). Comments and events outside the sets don't count. The server doesn't say which device wrote a row, so any row this device never had counts.
 - *A row with something unsent is never one of the second kind*: this device may have removed it itself, lost the answer, and recorded it again under the same id.
-- *When*: once before the first row leaves, each time the match's replications start, and again after the server could not be reached or the app came back. In between, the server refuses the other devices; and when rows this device doesn't know come in while something is unsent, the rule is asked again before they enter (`pullGate`).
+- *When*: once before the first row leaves, each time the match's replications start, and when the app comes back. In between, the server refuses the other devices; and when rows this device doesn't know come in while something is unsent, the rule is asked again before they enter (`pullGate`).
+- *After the server could not be reached*, one small request tells whether the answer still holds: only if `get_match_scorer` names this device **and** gives exactly the `scorer_claimed_at` it gave when the answer was made, read before the rows were. Every claim changes that moment, this device's own too. So when another device took scoring and it came back, when this device claimed it again, when a claim crossed the check, or without a moment in the answer, all of it is checked again. It is the server that tells, never what this device remembers of its claim.
+- *With nothing unsent* there is nothing to protect, so nothing is asked: a row offered then is a copy of the server's. That says nothing of the next rows: the first change made here is asked about in full.
 - *Where*: `mayLeave` in [manager.ts](../../lib/rxdb/sync/manager.ts), behind the one gate every row goes through (`createPushGate`).
-- *Light*: only `id`, `set_id` and `_deleted` are read. Without an answer nothing leaves, and it is asked again later.
+- *Light*: only `id`, `set_id` and `_deleted` are read. Without an answer nothing leaves, and it is asked again later. This device being named and the ids are small reads: one that fails is asked again at once, twice (`insist`), or a row waiting for several answers would hardly ever leave on a bad network.
+
+**A device that only watched** (an older version of the app, which marked nothing; the upgrade then marks every row). Nobody is asked when the server has every one of those rows, with the same removed mark and none later here than there: this device recorded nothing that the server lacks, and takes its score (`isOlderCopy`). One row missing there, later here, or removed on one side only: `two-scores`. Only for a `null` claim. The times are compared, as for two versions of a row whose known server version isn't noted, but never to drop a row: the one that is later here makes a person choose.
 
 **Second, the invariant.** The server names this device (`matches.scorer_*`) only:
 
@@ -138,12 +143,13 @@ The note is `asking: { over }` on the tracked match, written **before** the clai
 | `null`, `pending-force` | this device is named, with no name noted | `held`: its rows upload one by one once the exit rule passed |
 | `null`, `pending-force` | this device is named, and a name is noted (`asking.over`) | something unsent here: `two-scores`, always, with that name; nothing: the match here becomes the server's, `held` |
 | `null`, `pending-force` | nobody is named | claimed without force, then as above |
-| `null`, `held` | it has another device's work (the exit rule) | `two-scores` |
+| `null`, `held` | it has another device's work (the exit rule) | `two-scores`, unless nothing is unsent any more |
+| `null`, rows left by an older version | it has every one of them, none later here | the match here becomes the server's; `null`, or `held` if this device is named or takes scoring |
 | any | another device is named | something unsent here: `two-scores`; nothing: `lost`, and the match here becomes the server's |
 | `null`, nothing unsent | nobody, or this device, is named | claimed without force, the match here becomes the server's, `held` |
 | any, the person takes scoring | something unsent here | `two-scores`: nothing is taken, the choice opens |
 | any, the person takes scoring | nothing unsent here | claimed by force, `settling`, the match here becomes the server's, `held` |
-| `settling`, interrupted | | nothing unsent: finished; something unsent: `two-scores`, at the start of the app, without waiting for the server |
+| `settling`, interrupted | | nothing unsent: finished at the next contact with the server, or by any press, without claiming by force; something unsent: `two-scores`, without waiting for the server |
 | `lost` | this device is named | the interrupted takeover is finished |
 | `two-scores` | this device is named, and the server has its score and nothing else | `held`: the answer was lost, the rest uploads one by one |
 | `two-scores` | nothing here differs any more | `lost`, `held` or `null`, as the server says |
@@ -160,7 +166,7 @@ Every state is brought up to date by `settle` in [manager.ts](../../lib/rxdb/syn
 
 - **Opening** (`claimMatch`): asks without forcing. The page waits 5 s in all, then opens a match it may write as it is, or asks the offline question.
 - **Without network** (`claimMatchOffline`, or an upload that can't reach the server): `pending-force`.
-- **Taking over or back** (`takeScoring`, the person's choice): with something unsent it only opens the choice. If the server's match can't be read after the claim, nothing can be scored and the page offers a retry; the next resume finishes it.
+- **Taking over or back** (`takeScoring`, the person's choice): with something unsent it only opens the choice. If the server's match can't be read after the claim, nothing can be scored: the page says so for as long as the match is `settling`, always with **Retry** ([unfinished-notice.tsx](../../components/sync/unfinished-notice.tsx)); the next resume finishes it too.
 - **Refused by the server** (`isClaimForbidden`: the match was deleted, or this person may no longer score it): the rows go on, and each one ends refused with its reason. They stay on the device.
 - **Takeover seen by the other device**: a refused push (`scorer_mismatch`), a row it doesn't know, or the check on resume.
 
@@ -169,13 +175,17 @@ Every state is brought up to date by `settle` in [manager.ts](../../lib/rxdb/syn
 Two calls of `SyncManager`, in any tab:
 
 - `readBothScores(matchId)`: both scores in numbers, who holds the other one, `incomplete` when the first download of the match never finished here, `fuller` (an advice: a match won beats one that isn't, then the most rallies; equal: the server's) and `seen`, which names every row of both exactly as shown. `null`: nothing is left to choose. Throws when the server can't be read.
-- `keepScore(matchId, side, seen)`: keeps one side. `changed`, with the new numbers: a score isn't what was shown any more, and nothing was kept. Throws when the server can't be read or refuses, or when the storage of the device is full: nothing changed then, on either side.
+- `keepScore(matchId, side, seen)`: keeps one side. `changed`, with the new numbers: a score isn't what was shown any more, and nothing was kept. Throws when the server can't be read or refuses, or when the storage of the device is full: nothing changed then, on either side, unless `isSettling` (below).
 
 A failure leaves `two-scores`, and scoring usable at once, offline too: `settling` is only noted once the score is put aside, and the state comes back when something is still unsent. A full storage is named as such.
+
+**One failure comes too late for that:** the server's score was chosen, this device's is put aside and its entries are gone, and the other one can't be stored (no room, no connection). The match stays in `settling`. `readBothScores`, `keepScore` and `takeScoring` all finish it first, so any press goes on with the choice that was made, and none takes scoring from the device that has it. The dialog says what happened (this score is put aside, the other one isn't here yet, make room, try again) and only offers **Retry**.
 
 **Keeping the server's score:** this device's score is put aside; no tab can write any more (`settling`); it is read again, and must be the one put aside; then its entries go and the match here becomes the server's. The claim on the server isn't touched.
 
 **Keeping this device's score:** the function below must exist (asked with an empty record, before anything is taken); the server's score is put aside on this device; scoring is claimed by force, unless this device is named already; the server is read again, and must hold the same rows; one call puts this device's score in the place of the other one; the server is read once more. A live row that this device didn't send was on its way from the other device: it is put aside too, and the call is made again, three times at most for one press. What was recorded here meanwhile uploads one by one.
+
+The session is checked before the claim and before each call, like for the rows: another tab may have signed in with another account.
 
 Stopped at any point, the match is found in `two-scores` or `settling` at the next start, and the table above applies. **No call of the function is ever made without a press.** When two devices choose at the same time, the claim and the function order them: one choice is applied, the other device gets `changed` and sees the new numbers.
 
@@ -229,12 +239,17 @@ The score that isn't kept, whichever it is, is stored on this device **before** 
 - A device named as scorer that recorded nothing still leads to the question on the one that scored offline: nothing tells whether it has something unsent.
 - **A device alone that is asked**: its stored data was erased, its first download was then cut, and it scored without network. The server has rows it never had, and nothing tells they were its own.
 - Another device removed a row that this device edited or recorded again without sending it: the exit rule alone doesn't see it (it can't be told from this device's own lost undo). The note of the claim and the check of who scores do, in the known stories.
-- Keeping the server's score can fail after the score was put aside and its entries removed: the match stays in `settling`, and is finished at the next contact with the server.
+- Keeping the server's score can fail after the score was put aside and its entries removed: the match stays in `settling` until it is finished (see above). Without network it can't be scored before that.
 - The person can keep the poorer score. The other one is put aside, and its rows stay on the server, marked removed.
 - Taking over from a device that is scoring online often leaves it with one unsent rally: it is asked too.
 - Deleting the app or the site's data deletes what is only there: unsent rows and scores put aside.
 - A late row of the other device that comes in after the last reading stays beside the score that was kept.
 - A score with more than 5,000 rows in one table is refused (`invalid_data`), and so is one with a row the server's rules refuse: the other one can still be kept.
+- **Two phones with one device id** (a backup restored on a second phone): the server takes them for one device, and the match can mix their rows. The exit rule sees what the other one wrote each time it is asked in full, not in between.
+- Scoring taken by another device and given back (by a late request of this device) within a cut that this device never noticed, no request of its own having failed: the rows it sends before its next check go beside that device's.
+- A score of an account that was deleted from another device stays locked on this one: only that account could send it, choose, or put it aside.
+- Rows left by an older version in a set that the server doesn't have and that is gone here (an interrupted takeover): the server refuses them, and they end as `too_many_attempts`. They stay on the device and the match can be used, but the badge only offers **Retry**, which ends the same way; they can only be discarded when deleting the account. The same goes for such a comment after keeping this device's score.
+- An action stopped half way by closing the app, on a match taken over without network, counts as something unsent: the person is asked.
 - A settlement interrupted at the wrong moment may put a part of the same score aside a second time.
 - A set without points (old matches) counts by its score, which nothing verifies.
 - A device whose score was all uploaded, then replaced while its app stays open and untouched, learns it on its next action, when the app comes back to the foreground or when the connection returns.
