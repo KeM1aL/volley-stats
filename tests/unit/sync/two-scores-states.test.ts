@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { matchReplicationIdentifier } from "@/lib/rxdb/sync/match-sync";
 import { toDocState, writeAssumedStates } from "@/lib/rxdb/sync/replication-meta";
+import { readLocalRecord } from "@/lib/rxdb/sync/settlement";
 import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
 import type { Row } from "../fakes/fake-supabase";
 import { aPlayerStat, aScorePoint, aSet, anEvent, evenScore, seedServerMatch, USER_ID } from "../helpers/fixtures";
@@ -8,7 +9,7 @@ import { OtherDevice } from "../helpers/other-device";
 import { expectServerEqualsDevice, testUser } from "../helpers/test-device";
 import { holdsFor, sleep, waitFor } from "../helpers/wait";
 import { daysAgo, leaveRescuableMatch } from "./manager-helpers";
-import { CLAIM, setupTwoScores, type BothRecords } from "./two-scores-helpers";
+import { CLAIM, ids, setupTwoScores, TABLES, type BothRecords } from "./two-scores-helpers";
 
 /** The states of a match two devices may have scored: .claude/docs/04-offline-sync.md, one test per transition. */
 describe("a match two devices may have scored", () => {
@@ -462,7 +463,7 @@ describe("a match two devices may have scored", () => {
       if (online) expect(await t.read()).toMatchObject({ here: { points: 4 }, server: { points: 3 } });
     });
 
-    it("a point put aside in a set that is nowhere any more: refused in the end, and the person can discard it", async () => {
+    it("a point put aside in a set that is nowhere any more: refused in the end, and the person can save it in a file, or discard it", async () => {
       await t.d.scoreMatch(t.matchId);
       await t.d.recordSets(t.matchId, [2]);
       await t.d.settle(t.matchId);
@@ -482,7 +483,32 @@ describe("a match two devices may have scored", () => {
       t.d.goOnline();
       await waitFor(async () => (await t.d.pending.count({ matchId: t.matchId, statuses: ["rejected"] })) === 2, { message: "both refused" });
       expect(await t.claimOf(), "the match goes on").toBe("held");
+
+      await t.d.settle(t.matchId);
+      t.d.goOffline();
+      const stored = async () => ({
+        rows: (await readLocalRecord(t.d.db, t.d.pending, t.matchId)).rows,
+        entries: await t.d.pending.ofMatch(t.matchId),
+        tracked: await t.d.manager.tracked.get(),
+        aside: await t.setAside(),
+      });
+      const before = await stored();
+      t.server.log.length = 0;
+      const file = await t.d.manager.refusedScore(t.matchId);
+      expect(file).toMatchObject({ match_id: t.matchId, user_id: USER_ID, side: "here" });
+      const refused = before.entries.map((entry) => entry.doc_id).sort();
+      const { score_points, player_stats, sets } = file!.record;
+      expect(ids([...score_points, ...player_stats].filter((row) => row.set_id === set.id) as any)).toEqual(refused);
+      expect(sets.find((row) => row.id === set.id), "removed rows too").toMatchObject({ _deleted: true });
+      for (const table of ["matches", ...TABLES] as const) {
+        expect(ids(file!.record[table] as any), table).toEqual(ids(before.rows[table] as any));
+      }
+      expect(await stored(), "it only reads").toEqual(before);
+      expect(t.server.log).toEqual([]);
+      t.d.goOnline();
+
       expect(await t.d.manager.discardRejected(t.matchId)).toBe(2);
+      expect(await t.d.manager.refusedScore(t.matchId), "nothing refused any more").toBeNull();
       expect(await t.unsent()).toBe(0);
       await expectServerEqualsDevice(t.d, t.matchId);
     });

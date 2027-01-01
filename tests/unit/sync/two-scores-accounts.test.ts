@@ -88,6 +88,15 @@ describe("a score recorded with one account waits on the device, and another acc
     await expectUntouched();
   });
 
+  it("save the refused score in a file: only the first account, signed in", async () => {
+    await states["a refused row"]();
+    expect(await t.d.manager.refusedScore(t.matchId)).toMatchObject({ user_id: USER_ID });
+    await t.d.manager.setUser(null);
+    expect(await t.d.manager.refusedScore(t.matchId)).toBeNull();
+    await t.d.signIn(testUser(OTHER_USER));
+    expect(await t.d.manager.refusedScore(t.matchId)).toBeNull();
+  });
+
   it("choose: there is nothing to choose for it, and a choice already on its screen does nothing", async () => {
     await states["two scores"]();
     const { seen } = await t.read();

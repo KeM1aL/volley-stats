@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { BehaviorSubject, combineLatest, distinctUntilChanged, filter, firstValueFrom, map, merge, of, Subject, timeout, type Observable, type Subscription } from "rxjs";
-import type { RxCollection, RxDocumentData } from "rxdb";
+import { nativeSha256, type RxCollection, type RxDocumentData } from "rxdb";
 import type { MatchState } from "@/lib/commands/command";
 import { readScoreState, showsStoredScore } from "@/lib/matches/live-score-state";
 import type { User } from "@/lib/types";
@@ -26,7 +26,7 @@ import type { SyncPlatform } from "./platform/types";
 import { ReferenceSync } from "./reference-sync";
 import { claimMatchScorer, getMatchScorer, isClaimForbidden, isMatchGone, type ClaimResult, type ScorerInfo } from "./scorer-claim";
 import { checkCanReplace, hasMoreThan, replaceMatchRecord } from "./replace-record";
-import { SetAsideScores } from "./set-aside";
+import { SetAsideScores, type SetAsideScore } from "./set-aside";
 import {
   changesToServerRecord,
   hasOthersWork,
@@ -344,6 +344,20 @@ export class SyncManager {
     const entries = await this.pendingChanges.list({ matchId, statuses: ["rejected"] });
     const tracked = await this.tracked.get();
     return [...new Set(entries.map((entry) => entry.match_id))].filter((id) => isOwnedBy(tracked[id] ?? null, this.userId));
+  }
+
+  /**
+   * This device's score of a match with refused changes, in the form of a score put aside, to save as a file: every row
+   * of the match, those of a set that is gone here included. Only reads, and asks the server nothing. Null when nothing
+   * of the match is refused, or when it isn't the signed-in account's.
+   */
+  async refusedScore(matchId: string): Promise<SetAsideScore | null> {
+    const userId = this.userId;
+    if (!userId || (await this.ownRejected(matchId)).length === 0) return null;
+    const { rows } = await this.exclusively(() => readLocalRecord(this.options.db, this.pendingChanges, matchId));
+    const record = eachTable((table) => rows[table].map((row) => toDocState(row as RxDocumentData<any>)));
+    const id = await nativeSha256(`${matchId}/here/${JSON.stringify(record)}`);
+    return { id, match_id: matchId, user_id: userId, side: "here", at: new Date().toISOString(), summary: summarize(record), record };
   }
 
   /**

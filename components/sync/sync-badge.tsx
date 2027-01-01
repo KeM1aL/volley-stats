@@ -13,7 +13,7 @@ import { isLivePageOf } from "@/lib/matches/last-live-match";
 import { routes } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import type { SyncBadgeState } from "@/lib/rxdb/sync/status";
-import { SetAsideList } from "./set-aside-list";
+import { SaveScoreButton, SetAsideList } from "./set-aside-list";
 import { SyncReason } from "./sync-reason";
 import { useMatchLabels, type MatchLabel } from "./use-match-labels";
 
@@ -48,6 +48,7 @@ function ChoiceLink({ matchId, label }: { matchId: string; label?: MatchLabel })
 export function SyncBadge({ compact = false, fullLabel = false }: { compact?: boolean; fullLabel?: boolean }) {
   const t = useTranslations("sync");
   const { localDb } = useLocalDb();
+  const { user } = useAuth();
   const status = useSyncStatus();
   const [showSavedLabel, setShowSavedLabel] = useState(false);
   const previousState = useRef<SyncBadgeState | null>(null);
@@ -123,6 +124,9 @@ export function SyncBadge({ compact = false, fullLabel = false }: { compact?: bo
                 {match.reasons.map((reason) => (
                   <SyncReason key={`${reason.code}:${JSON.stringify(reason.params)}`} reason={reason} />
                 ))}
+                {user && match.rejected > 0 && (
+                  <SaveScoreButton read={() => localDb.syncManager.refusedScore(match.matchId)} testId="refused-save" />
+                )}
                 {match.choice && <ChoiceLink matchId={match.matchId} label={labels.get(match.matchId)} />}
               </li>
             ))}

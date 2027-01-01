@@ -1,6 +1,5 @@
 import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveSetAside } from "@/components/sync/set-aside-list";
 import { SyncBadge } from "@/components/sync/sync-badge";
 import type { SetAsideScore } from "@/lib/rxdb/sync/set-aside";
 import type { SyncStatus } from "@/lib/rxdb/sync/status";
@@ -9,16 +8,28 @@ import { renderHtml } from "../helpers/render";
 const page = vi.hoisted(() => ({
   status: null as unknown,
   onLivePage: false,
+  user: null as unknown,
   saveFile: vi.fn(async (_data: Blob, _name: string) => undefined),
+  read: vi.fn(async (_id: string): Promise<unknown> => null),
+  toast: vi.fn(),
+  /** What a press on each button of the last render does, by test id. */
+  press: {} as Record<string, () => void>,
 }));
 vi.mock("@/hooks/use-sync-status", () => ({ useSyncStatus: () => page.status }));
-vi.mock("@/components/providers/local-database-provider", () => ({ useLocalDb: () => ({ localDb: { syncManager: { setAside: {} } } }) }));
-vi.mock("@/contexts/auth-context", () => ({ useAuth: () => ({ user: { teamMembers: [{ team_id: "away" }] } }) }));
+vi.mock("@/components/providers/local-database-provider", () => ({ useLocalDb: () => ({ localDb: { syncManager: { setAside: { get: page.read }, refusedScore: page.read } } }) }));
+vi.mock("@/contexts/auth-context", () => ({ useAuth: () => ({ user: page.user }) }));
 vi.mock("@/components/sync/use-match-labels", () => ({
   useMatchLabels: () => new Map([["m1", { text: "Lions – Bears · 07/10/2026", teamIds: ["home", "away"] }]]),
 }));
 vi.mock("@/lib/matches/last-live-match", () => ({ isLivePageOf: () => page.onLivePage }));
 vi.mock("@/lib/platform", () => ({ platform: { saveFile: page.saveFile } }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: page.toast }) }));
+vi.mock("@/components/ui/button", () => ({
+  Button: ({ onClick, variant: _variant, size: _size, ...props }: Record<string, any>) => {
+    if (onClick) page.press[props["data-testid"]] = onClick;
+    return createElement("button", props);
+  },
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 // The real one only shows its content in a browser, once opened.
 vi.mock("@/components/ui/popover", () => {
@@ -46,7 +57,9 @@ function badge(overrides: Partial<SyncStatus>): string {
 describe("the sync badge", () => {
   beforeEach(() => {
     page.onLivePage = false;
-    page.saveFile.mockClear();
+    page.user = { teamMembers: [{ team_id: "away" }] };
+    page.press = {};
+    vi.clearAllMocks();
   });
 
   it("says that all is saved only when it is", () => {
@@ -76,11 +89,41 @@ describe("the sync badge", () => {
     expect(html).toContain("25-20");
   });
 
-  it("saves the whole score as it was stored", async () => {
-    await saveSetAside({ get: async () => score }, score.id);
-    const [data, name] = page.saveFile.mock.calls[0];
-    expect(name).toBe("volleystats-score-2026-10-07-01234567.json");
-    expect(JSON.parse(await data.text())).toEqual(score);
-    await expect(saveSetAside({ get: async () => null }, "gone")).rejects.toThrow();
+  const refused: Partial<SyncStatus> = { state: "problem", rejectedCount: 2, matches: [summaryOf({ rejected: 2 })] };
+
+  it("offers the file of a match only when something of it is refused, to who is signed in", () => {
+    expect(badge(refused)).toContain('data-testid="refused-save"');
+    expect(badge({ state: "waiting", pendingCount: 2, matches: [summaryOf({ pending: 2 })] })).not.toContain("refused-save");
+    expect(badge({ state: "other-account", matches: [summaryOf({ otherAccount: true })] })).not.toContain("refused-save");
+    page.user = null;
+    expect(badge(refused)).not.toContain("refused-save");
+  });
+
+  describe.each<[string, string, Partial<SyncStatus>, string]>([
+    ["a score put aside", "set-aside-save", { state: "set-aside", setAside: [entry] }, score.id],
+    ["a score with refused changes", "refused-save", refused, "m1"],
+  ])("the file of %s", (_, button, status, id) => {
+    it("holds the whole score as it is stored", async () => {
+      page.read.mockResolvedValueOnce(score);
+      badge(status);
+      page.press[button]();
+      await vi.waitFor(() => expect(page.saveFile).toHaveBeenCalledTimes(1));
+      expect(page.read).toHaveBeenCalledWith(id);
+      const [data, name] = page.saveFile.mock.calls[0];
+      expect(name).toBe("volleystats-score-2026-10-07-01234567.json");
+      expect(JSON.parse(await data.text())).toEqual(score);
+      expect(page.toast).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, () => unknown]>([
+      ["the score isn't there any more", () => page.read.mockResolvedValueOnce(null)],
+      ["the device refuses the file", () => (page.read.mockResolvedValueOnce(score), page.saveFile.mockRejectedValueOnce(new Error("no room")))],
+    ])("says so when it fails: %s", async (_why, fail) => {
+      vi.spyOn(console, "error").mockImplementationOnce(() => undefined);
+      fail();
+      badge(status);
+      page.press[button]();
+      await vi.waitFor(() => expect(page.toast).toHaveBeenCalledWith({ variant: "destructive", title: "The file couldn't be saved" }));
+    });
   });
 });
