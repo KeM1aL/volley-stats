@@ -98,8 +98,11 @@ export function createRowFollower({ table, matchId, collection, pending, claim, 
     const look: RowFollower = async (doc) => {
       const holds = await stillHolds(matchId);
       const isUnsent = (await pending.listedAmong(table, [doc.id])).size > 0;
+      const isRefused = isUnsent && (await pending.listedAmong(table, [doc.id], "rejected")).size > 0;
       const [stored] = isUnsent ? [] : await collection.storageInstance.findDocumentsById([doc.id], true);
       if (isStopped()) return "wait";
+      // RxDB may offer it again (`offerAgain`): only a person's press, or another change, sends it, and marks it first.
+      if (isRefused) return "given-up";
       if (isUnsent) return holds ? "send" : "wait";
       if (!stored || !docsEqual(toDocState(stored), doc)) return "given-up";
       // Without an entry from the start, it is a copy of the server's whose download was cut. With one until now, either it

@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RxReplicationState } from "rxdb/plugins/replication";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
 import { replicateSupabase } from "@/lib/rxdb/sync/replication";
+import { toLocalRow } from "@/lib/rxdb/sync/helper";
 import { readAssumedStates } from "@/lib/rxdb/sync/replication-meta";
 import type { PushGate, PushReporter, RowFollower } from "@/lib/rxdb/sync/types";
 import type { FakeQuery, FakeSupabaseServer } from "../fakes/fake-supabase";
@@ -61,6 +62,8 @@ describe("replicateSupabase", () => {
       pullBatchSize?: number;
       pullGate?: () => Promise<void>;
       refused?: (ids: string[]) => Promise<Set<string>>;
+      beforeStart?: () => Promise<void>;
+      waitForLeadership?: boolean;
     } = {}
   ) {
     const state = replicateSupabase({
@@ -71,7 +74,8 @@ describe("replicateSupabase", () => {
       deviceId: "device-a",
       live: true,
       retryTime: 50,
-      waitForLeadership: false,
+      waitForLeadership: extra.waitForLeadership ?? false,
+      beforeStart: extra.beforeStart,
       pull: {
         batchSize: extra.pullBatchSize,
         gate: extra.pullGate,
@@ -143,8 +147,13 @@ describe("replicateSupabase", () => {
     await db.sets.findOne(set.id).update({ $set: { home_score: 2 } });
     await waitFor(() => server.row("sets", set.id)?.home_score === 2, { message: "2-0 uploaded" });
     await sleep(100); // RxDB records what the server has
+    const shown: number[] = [];
+    const watch = db.sets.$.subscribe((event) => shown.push(event.documentData.home_score!));
     release();
-    await holdsFor(async () => (await db.sets.findOne(set.id).exec())!.home_score === 2, 300, "2-0 stays on the device");
+    await sleep(300);
+    watch.unsubscribe();
+    expect(shown, "1-0 never comes back, not even for a moment").not.toContain(1);
+    expect((await db.sets.findOne(set.id).exec())!.home_score).toBe(2);
   });
 
   it.each(["nothing was read before", "after another read"])("shows a version the server got after this device's upload, when a slow read brings it: %s", async (when) => {
@@ -363,13 +372,48 @@ describe("replicateSupabase", () => {
       await setup();
       const set = aSet(matchId);
       server.seed("sets", set);
-      await db.sets.insert(set as any);
+      await db.sets.insert(toLocalRow(db.sets as any, server.row("sets", set.id)!) as any);
       const state = replicate("sets", { gate: gate(async () => "copy") });
       await state.awaitInitialReplication();
       await state.awaitInSync();
       server.editAsWebsite("sets", set.id, { home_score: 5 });
       state.reSync();
       await waitFor(async () => (await db.sets.findOne(set.id).exec())!.home_score === 5, { message: "the change" });
+      expect(writes()).toEqual([]);
+    });
+
+    it("is sent as a change made here when the server still has the version known: its entry went too early", async () => {
+      await setup();
+      const set = aSet(matchId);
+      let answer: Awaited<ReturnType<RowFollower>> = "send";
+      const state = replicate("sets", { gate: gate(async () => answer) });
+      await state.awaitInitialReplication();
+      await db.sets.insert(set as any);
+      await waitFor(() => !!server.row("sets", set.id), { message: "uploaded" });
+      await state.awaitInSync();
+      answer = "copy";
+      await db.sets.findOne(set.id).update({ $set: { home_score: 4 } });
+      await waitFor(() => server.row("sets", set.id)!.home_score === 4, { message: "the change" });
+    });
+
+    it("doesn't cut the first pull short: a copy found equal during the read wasn't uploaded", async () => {
+      await setup();
+      const sets = [1, 2, 3, 4, 5].map((set_number) => aSet(matchId, { set_number }));
+      for (const set of sets) server.seed("sets", set);
+      // A first page was stored, and the app closed before RxDB noted it.
+      for (const set of sets.slice(0, 2)) await db.sets.insert(toLocalRow(db.sets as any, server.row("sets", set.id)!) as any);
+      const isRead = (query: unknown) => (query as FakeQuery).op === "select" && (query as FakeQuery).ids().length === 0;
+      // Both copies are looked at once the read has left, and before it is answered.
+      let start!: () => void;
+      const reading = new Promise<void>((resolve) => (start = resolve));
+      server.delay = (_, query) => {
+        if (!isRead(query)) return reading;
+        start();
+        return sleep(100);
+      };
+      const state = replicate("sets", { gate: gate(async () => "copy"), pullBatchSize: 2 });
+      await state.awaitInitialReplication();
+      expect(await db.sets.find().exec()).toHaveLength(5);
       expect(writes()).toEqual([]);
     });
 
@@ -438,6 +482,34 @@ describe("replicateSupabase", () => {
     expect(server.log.some((entry) => entry.table === "sets" && entry.op === "insert")).toBe(false);
     ready = true;
     await waitFor(() => rows.every((row) => !!server.row("sets", row.id)), { message: "the whole batch uploaded once the gate opened" });
+  });
+
+  it("is cancelled only once what goes before its start is over, and never starts then", async () => {
+    await setup();
+    let end: () => void = () => undefined;
+    const beforeStart = vi.fn(() => new Promise<void>((resolve) => (end = resolve)));
+    const state = replicate("sets", { beforeStart });
+    await waitFor(() => beforeStart.mock.calls.length === 1, { message: "the preparation" });
+    let isCancelled = false;
+    const cancelled = state.cancel().then(() => (isCancelled = true));
+    await holdsFor(() => !isCancelled, 60, "the cancellation waits");
+    end();
+    await cancelled;
+    await sleep(50);
+    expect(state.wasStarted).toBe(false);
+  });
+
+  it("prepares nothing once cancelled while another tab leads", async () => {
+    await setup();
+    Object.defineProperty(db, "multiInstance", { value: true, configurable: true });
+    let lead: () => void = () => undefined;
+    vi.spyOn(db, "waitForLeadership").mockReturnValue(new Promise((resolve) => (lead = () => resolve(true))));
+    const beforeStart = vi.fn(async () => undefined);
+    await replicate("sets", { beforeStart, waitForLeadership: true }).cancel();
+    lead();
+    await sleep(50);
+    expect(beforeStart).not.toHaveBeenCalled();
+    Object.defineProperty(db, "multiInstance", { value: false, configurable: true });
   });
 
   it("refuses a replication with neither pull nor push", async () => {

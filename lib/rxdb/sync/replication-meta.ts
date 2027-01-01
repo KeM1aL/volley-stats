@@ -79,7 +79,14 @@ export async function keepAssumedState(instance: RxStorageInstance<RxStorageRepl
   if (failed) throw new Error(`could not keep the replication state of ${docId} (status ${failed.status})`);
 }
 
-/** The server's version this device last knew of these rows (absent: it never knew one). */
+/** For a running replication: the server's version this device last knew of these rows (absent: it never knew one). */
+export async function readNotedStates(instance: RxStorageInstance<RxStorageReplicationMeta<any, any>, any, any>, ids: string[]): Promise<Map<string, WithDeleted<any>>> {
+  const metaId = (itemId: string) => getComposedPrimaryKeyOfDocumentData(instance.schema, { itemId, isCheckpoint: "0" });
+  const found = await instance.findDocumentsById(ids.map(metaId), true);
+  return new Map(found.map((meta) => [meta.itemId, meta.docData as WithDeleted<any>]));
+}
+
+/** The same for a stopped one. */
 export async function readAssumedStates(
   db: LocalDatabase,
   collection: RxCollection<any>,
@@ -87,10 +94,7 @@ export async function readAssumedStates(
   ids: string[]
 ): Promise<Map<string, WithDeleted<any>>> {
   if (ids.length === 0) return new Map();
-  return withMetaInstance(db, collection, replicationIdentifier, async (instance, metaId) => {
-    const found = await instance.findDocumentsById(ids.map(metaId), true);
-    return new Map(found.map((meta) => [meta.itemId, meta.docData as WithDeleted<any>]));
-  });
+  return withMetaInstance(db, collection, replicationIdentifier, (instance) => readNotedStates(instance, ids));
 }
 
 /**
@@ -134,5 +138,32 @@ export async function writeAssumedStates(
     });
     const result = await instance.bulkWrite(rows, "sync-assumed-states");
     if (result.error.length > 0) throw new Error(`could not write ${result.error.length} replication state(s)`);
+  });
+}
+
+/**
+ * RxDB goes on from the time of the last row it offered for sending, by this device's clock. After that clock was set
+ * back, and the app closed, it would never offer these rows, written since: it then goes on from the first of them.
+ * For a replication that isn't started, in the tab that is to run it: a running one keeps that time in memory.
+ */
+export async function offerAgain(
+  db: LocalDatabase,
+  collection: RxCollection<any>,
+  replicationIdentifier: string,
+  ids: string[]
+): Promise<void> {
+  const rows = ids.length > 0 ? await collection.storageInstance.findDocumentsById(ids, true) : [];
+  if (rows.length === 0) return;
+  const first = Math.min(...rows.map((row) => row._meta.lwt));
+  await withMetaInstance(db, collection, replicationIdentifier, async (instance) => {
+    const id = getComposedPrimaryKeyOfDocumentData(instance.schema, { itemId: "up", isCheckpoint: "1" });
+    const [previous] = await instance.findDocumentsById([id], false);
+    if (!previous || (previous.checkpointData as { lwt: number }).lwt < first) return;
+    const document = flatCloneDocWithMeta(previous);
+    document.checkpointData = { id: "", lwt: first };
+    document._meta.lwt = now();
+    document._rev = createRevision(db.token, previous);
+    const { error } = await instance.bulkWrite([{ previous, document }], "sync-offer-again");
+    if (error.length > 0) throw new Error(`could not move the checkpoint of the uploads (status ${error[0].status})`);
   });
 }

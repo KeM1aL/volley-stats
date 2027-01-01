@@ -1,7 +1,9 @@
 import { toTypedRxJsonSchema, type BulkWriteRow, type RxCollection, type RxDatabase, type RxDocumentData, type WithDeleted } from "rxdb";
 import { filter, firstValueFrom, map, of, timeout, type Observable } from "rxjs";
 import { storedRows } from "../stored-rows";
+import { docsEqual } from "./conflict-handler";
 import { WriteRefusedError, type ClassifiedError } from "./errors";
+import { toDocState } from "./replication-meta";
 import { isoToMicros } from "./timestamps";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
 
@@ -203,13 +205,15 @@ export class PendingChanges {
   }
 
   /**
-   * A replication reported the row as uploaded. An older version than the one marked leaves the
-   * entry pending, but the row now exists on the server: it no longer holds children back.
+   * A replication reported the row as uploaded. Another version than the one stored, or than the one marked (its write
+   * may not have landed yet), leaves the entry pending, but the row now exists on the server: it no longer holds
+   * children back. Never "an older one": this device's clock may have been set back in between.
    */
   async onSent(table: MatchCollectionName, doc: PendingDoc): Promise<void> {
     const entry = await this.collection.findOne(pendingId(table, doc.id)).exec();
     if (!entry || entry.status !== "pending") return;
-    if ((isoToMicros(doc.updated_at) ?? 0) >= (isoToMicros(entry.doc_updated_at) ?? 0)) {
+    const [stored] = await this.collection.database.collections[table].storageInstance.findDocumentsById([doc.id], true);
+    if (stored && docsEqual(toDocState(stored), doc) && isoToMicros(doc.updated_at) === isoToMicros(entry.doc_updated_at)) {
       await entry.remove();
       return;
     }
@@ -296,47 +300,44 @@ export class PendingChanges {
   }
 
   /**
-   * Called once the table's replication for the match is idle and in sync: removes the `pending`
-   * entries marked before `before` whose version is settled. That is when the local row (live or
-   * removed) has the marked version, so the replication has pushed it, or a later one written by
-   * the replication (the server's version won a conflict); or when the entry is older than
-   * SETTLE_GRACE_MS (its write failed after the hook marked it). An entry whose write hasn't landed
-   * yet (the hook runs before the write) is kept.
+   * Called once the table's replication for the match is idle and in sync: removes the `pending` entries whose row
+   * (live or removed) is stored as the replication noted it of the server (`noted`). Contents tell, never a time of this
+   * device, whose clock may have been moved: a row that differs is unsent, however old its entry.
    *
-   * Returns in how many ms the oldest kept entry passes SETTLE_GRACE_MS (null: none kept). The caller
-   * checks again then: a write lost when the app was closed leaves an entry that nothing else clears
-   * once the rest of the match is uploaded.
+   * An entry marked for another version than the one stored is kept for SETTLE_GRACE_MS: its write may be on its way
+   * (the hook runs before the write). After that the write failed, or the server's version took the row's place.
+   *
+   * Returns in how many ms the first of those passes the grace (null: none kept for it). The caller checks again then:
+   * a write lost when the app was closed leaves an entry that nothing else clears once the rest of the match is uploaded.
    */
-  async clearSettled(db: RxDatabase<any>, matchId: string, table: MatchCollectionName, before: string): Promise<number | null> {
-    const entries = await this.collection
-      .find({ selector: { match_id: matchId, table_name: table, status: "pending", updated_at: { $lt: before } } })
-      .exec();
+  async clearSettled(
+    db: RxDatabase<any>,
+    matchId: string,
+    table: MatchCollectionName,
+    noted: (docIds: string[]) => Promise<Map<string, WithDeleted<any>>>
+  ): Promise<number | null> {
+    const entries = await this.collection.find({ selector: { match_id: matchId, table_name: table, status: "pending" } }).exec();
     if (entries.length === 0) return null;
-    const collection = db.collections[table] as RxCollection<any>;
-    const primaryPath = collection.schema.primaryPath as string;
-    const local = new Map(
-      (await collection.storageInstance.findDocumentsById(entries.map((entry) => entry.doc_id), true)).map((doc) => [
-        doc[primaryPath] as string,
-        doc,
-      ])
-    );
+    const ids = entries.map((entry) => entry.doc_id);
+    const rows: RxDocumentData<any>[] = await db.collections[table].storageInstance.findDocumentsById(ids, true);
+    const local = new Map(rows.map((row) => [row.id as string, row]));
+    const onServer = await noted(ids);
     const now = Date.parse(this.now());
-    const failedBefore = now - SETTLE_GRACE_MS;
-    const settled = entries.filter((entry) => {
-      if (Date.parse(entry.updated_at) < failedBefore) return true;
-      const doc = local.get(entry.doc_id);
-      if (!doc) return false;
-      const written = isoToMicros(doc.updated_at) ?? 0;
-      const marked = isoToMicros(entry.doc_updated_at) ?? 0;
-      return written === marked || (written > marked && !doc._deleted);
-    });
+    const settled: typeof entries = [];
+    const graceEnds: number[] = [];
+    for (const entry of entries) {
+      const row = local.get(entry.doc_id);
+      if (row && !docsEqual(toDocState(row), onServer.get(entry.doc_id))) continue;
+      const hasLanded = row && isoToMicros(row.updated_at) === isoToMicros(entry.doc_updated_at);
+      const graceEndsIn = Date.parse(entry.updated_at) + SETTLE_GRACE_MS - now;
+      // Marked later than now, by more than the grace: the clock was set back since.
+      const isRecent = graceEndsIn >= 0 && graceEndsIn <= 2 * SETTLE_GRACE_MS;
+      if (hasLanded || !isRecent) settled.push(entry);
+      else graceEnds.push(graceEndsIn);
+    }
     // An entry marked again meanwhile no longer matches its read revision: bulkRemove leaves it.
     if (settled.length > 0) await this.collection.bulkRemove(settled);
-    const graceEnds = entries
-      .filter((entry) => !settled.includes(entry))
-      .map((entry) => Date.parse(entry.updated_at) + SETTLE_GRACE_MS)
-      .filter(Number.isFinite);
-    return graceEnds.length > 0 ? Math.max(0, Math.min(...graceEnds) - now) : null;
+    return graceEnds.length > 0 ? Math.min(...graceEnds) : null;
   }
 
   async list(filter: PendingFilter = {}): Promise<PendingChange[]> {
@@ -392,7 +393,7 @@ export class PendingChanges {
     if (entries.length === 0) return;
     const now = this.now();
     const rows: BulkWriteRow<PendingChange>[] = entries.map((previous) => {
-      const sent = (isoToMicros(versions.get(previous.id)) ?? 0) >= (isoToMicros(previous.doc_updated_at) ?? 0);
+      const sent = isoToMicros(versions.get(previous.id)) === isoToMicros(previous.doc_updated_at);
       const document = sent
         ? { ...previous, _deleted: true }
         : { ...previous, status: "pending" as const, is_insert: false, never_uploaded: false, updated_at: now };

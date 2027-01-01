@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
 import { createPushGate, createRowFollower, parentRefs, type ClaimCheck } from "@/lib/rxdb/sync/dependencies";
 import type { PendingChanges } from "@/lib/rxdb/sync/pending-changes";
+import { toDocState } from "@/lib/rxdb/sync/replication-meta";
 import { createTestDb } from "../helpers/test-db";
 import { aScorePoint, aSet } from "../helpers/fixtures";
 
@@ -50,19 +51,21 @@ describe("push gate", () => {
     const set = aSet(MATCH);
     await db.sets.insert(set as any);
     const gate = createPushGate({ table: "score_points", matchId: MATCH, pending, claim: ok, waitMs: 2000 });
-    setTimeout(() => void pending.onSent("sets", { ...set, updated_at: "2999-01-01T00:00:00.000Z" }), 50);
+    const sent = (await db.sets.findOne(set.id).exec())!.toJSON(true) as any;
+    setTimeout(() => void pending.onSent("sets", toDocState(sent)), 50);
     expect(await gate.check(aScorePoint(MATCH, set.id, 1) as any)).toEqual({ kind: "send" });
   });
 
   it("asks again whether the match's rows may go once the parents are uploaded", async () => {
     const set = aSet(MATCH);
     await db.sets.insert(set as any);
+    const sent = (await db.sets.findOne(set.id).exec())!.toJSON(true) as any;
     let mayGo = true;
     const gate = createPushGate({ table: "score_points", matchId: MATCH, pending, claim: async () => mayGo, waitMs: 2000 });
     setTimeout(() => {
       // Another device took scoring while the parent was on its way.
       mayGo = false;
-      void pending.onSent("sets", { ...set, updated_at: "2999-01-01T00:00:00.000Z" });
+      void pending.onSent("sets", toDocState(sent));
     }, 50);
     expect(await gate.check(aScorePoint(MATCH, set.id, 1) as any)).toEqual({ kind: "wait", reason: "claim" });
   });

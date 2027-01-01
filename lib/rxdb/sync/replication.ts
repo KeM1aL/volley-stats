@@ -37,13 +37,24 @@ const NO_SESSION: PostgrestLikeError = { code: "PGRST301", message: "no_session"
 const WRITE_REFUSED_CODES = new Set(["42501", "P0001"]);
 
 type WriteOutcome =
-  | { kind: "ok" }
+  /** `isCopy`: the server had it just the same, nothing was uploaded. */
+  | { kind: "ok"; isCopy?: boolean }
   | { kind: "conflict"; master: WithDeleted<any> }
   | { kind: "wait" }
   | { kind: "given-up" }
   | { kind: "error"; error: PostgrestLikeError; status: number; phase: "insert" | "update" };
 
 type FetchOutcome = { doc: WithDeleted<any> | null } | { error: PostgrestLikeError; status: number };
+
+async function prepareAndStart(prepare: () => Promise<void>, waitForLeadership: boolean, state: RxReplicationState<any, any>): Promise<void> {
+  const { database } = state.collection;
+  if (waitForLeadership && database.multiInstance) await database.waitForLeadership();
+  if (state.isStopped()) return;
+  const prepared = prepare().catch((error) => console.warn(`[sync] preparing ${state.replicationIdentifier} failed:`, error));
+  state.onCancel.push(() => prepared);
+  await prepared;
+  await startReplicationOnLeaderShip(false, state);
+}
 
 /**
  * RxDB replication with Supabase, based on rxdb/plugins/replication-supabase
@@ -74,7 +85,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
   /**
    * Asked last of all before each request that writes: null when the row may go. A row of which nothing is unsent isn't
    * written: the server's version is read, and taken. Unless the server doesn't have it, or still has the version known
-   * here: it was changed on this device then, in the same moment as a version just sent, whose entry went with it.
+   * here: it was changed on this device then, and its entry went too early (the clock was moved).
    */
   async function heldBack(doc: WithDeleted<any>, follower: RowFollower, assumed?: WithDeleted<any>): Promise<WriteOutcome | null> {
     // First: a session that has to be renewed takes its time.
@@ -83,7 +94,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     if (kind === "copy") {
       const found = await fetchById(doc[primaryPath]);
       if ("error" in found) return { kind: "error", error: found.error, status: found.status, phase: "update" };
-      if (found.doc && docsEqual(found.doc, doc)) return { kind: "ok" };
+      if (found.doc && docsEqual(found.doc, doc)) return { kind: "ok", isCopy: true };
       if (found.doc && !docsEqual(found.doc, assumed)) {
         copiesOfServer.add(doc);
         return { kind: "conflict", master: found.doc };
@@ -265,7 +276,7 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
               ? await update(doc, row.assumedMasterState as WithDeleted<any>, follower)
               : await insert(doc, follower);
             if (outcome.kind === "ok") {
-              uploadedAt.set(id, ++step);
+              if (!outcome.isCopy) uploadedAt.set(id, ++step);
               settled.set(id, docState);
               continue;
             }
@@ -327,6 +338,8 @@ export function replicateSupabase(options: SupabaseReplicationOptions): RxReplic
     false // keep replicating in the background tab that holds leadership
   );
   state.onCancel.push(() => settled.clear());
-  startReplicationOnLeaderShip(options.waitForLeadership ?? true, state);
+  const waitForLeadership = options.waitForLeadership ?? true;
+  if (!options.beforeStart) startReplicationOnLeaderShip(waitForLeadership, state);
+  else void prepareAndStart(options.beforeStart, waitForLeadership, state);
   return state;
 }

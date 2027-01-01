@@ -42,7 +42,8 @@ export interface PushGate {
 
 /**
  * Whether a row that was allowed to leave still has to, asked last of all before each request that writes it: an answer
- * may have been slow, or the tab asleep. "given-up": this version isn't this device's any more, a person chose so.
+ * may have been slow, or the tab asleep. "given-up": this version isn't this device's any more, a person chose so,
+ * or the server refused it and a person is to choose.
  * "copy": nothing of it is unsent, it is the server's own (its download was cut).
  * "wait": the replication was stopped, or nothing tells yet.
  */
@@ -79,6 +80,8 @@ export interface SupabaseReplicationOptions {
   retryTime?: number;
   waitForLeadership?: boolean;
   autoStart?: boolean;
+  /** Run in the tab that replicates, once it is the one, just before the replication starts. */
+  beforeStart?(): Promise<void>;
   pull?: {
     batchSize?: number;
     queryBuilder?: (query: any) => any;

@@ -5,6 +5,7 @@ import type { LocalDatabase } from "../collections";
 import { createPushGate, createRowFollower, type ClaimCheck } from "./dependencies";
 import { matchIdOf, type PendingChanges } from "./pending-changes";
 import { replicateSupabase } from "./replication";
+import { offerAgain, readNotedStates } from "./replication-meta";
 import { MATCH_COLLECTIONS, type MatchCollectionName, type PushReporter, type SupabaseCheckpoint } from "./types";
 
 export interface MatchSyncDeps {
@@ -48,8 +49,9 @@ export class MatchSync {
   start(): void {
     for (const table of MATCH_COLLECTIONS) {
       const field = table === "matches" ? "id" : "match_id";
+      const replicationIdentifier = matchReplicationIdentifier(table, this.matchId);
       const state = replicateSupabase({
-        replicationIdentifier: matchReplicationIdentifier(table, this.matchId),
+        replicationIdentifier,
         collection: this.deps.db[table] as any,
         client: this.deps.client,
         tableName: table,
@@ -58,6 +60,10 @@ export class MatchSync {
         live: true,
         retryTime: this.deps.retryTime,
         waitForLeadership: this.deps.waitForLeadership,
+        beforeStart: async () => {
+          const unsent = (await this.deps.pending.ofMatch(this.matchId)).filter((entry) => entry.table_name === table && entry.status === "pending");
+          await offerAgain(this.deps.db, this.deps.db[table] as any, replicationIdentifier, unsent.map((entry) => entry.doc_id));
+        },
         pull: {
           queryBuilder: (query) => query.eq(field, this.matchId),
           gate: (rows) => this.deps.pullGate(this.matchId, table, rows),
@@ -93,10 +99,9 @@ export class MatchSync {
           .pipe(
             // Not switchMap: the promise below cannot be cancelled, so ignore idle signals while a check is running.
             exhaustMap(() => {
-              const before = new Date().toISOString();
               // Keep the error inside the inner stream so the outer subscription survives.
               return from(
-                this.checkSettled(table, state, before, settleAgain).catch((error) =>
+                this.checkSettled(table, state, settleAgain).catch((error) =>
                   this.warn(table, "settle check failed", error)
                 )
               );
@@ -116,11 +121,11 @@ export class MatchSync {
   private async checkSettled(
     table: MatchCollectionName,
     state: RxReplicationState<any, SupabaseCheckpoint>,
-    before: string,
     settleAgain: Subject<void>
   ): Promise<void> {
     if (!(await this.isInSync(state))) return;
-    const graceEndsInMs = await this.deps.pending.clearSettled(this.deps.db, this.matchId, table, before);
+    const noted = (ids: string[]) => readNotedStates(state.metaInstance!, ids);
+    const graceEndsInMs = await this.deps.pending.clearSettled(this.deps.db, this.matchId, table, noted);
     this.scheduleSettleCheck(table, graceEndsInMs, settleAgain);
   }
 
