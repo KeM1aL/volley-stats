@@ -64,12 +64,13 @@
     "never": "never",
     "forbiddenTitle": "You can't score this match",
     "forbiddenBody": "Only the owner of one of the two teams can record this match.",
-    "refreshFailed": "Scoring is yours, but the latest data couldn't be loaded — check the connection",
+    "refreshFailed": "This device doesn't have the up-to-date match yet, so it can't be scored here. Check the connection and the free space on this device, then try again.",
     "takeBackNeedsConnection": "Taking scoring back needs a connection. Go back online and try again.",
     "takeOverFailed": "Couldn't take over scoring: another device is scoring this match.",
     "notRecorded": "Not recorded: another device is now scoring this match.",
     "screenReloaded": "The score on this screen was out of date, so nothing was recorded. It has been reloaded: check it, then score again.",
-    "otherAccount": "A score of this match recorded with another account is waiting on this device. Sign in with that account to send it or to choose. Until then, this match can only be viewed here."
+    "otherAccount": "A score of this match recorded with another account is waiting on this device. Sign in with that account to send it or to choose. Until then, this match can only be viewed here.",
+    "refreshing": "Bringing the match up to date on this device…"
   },
   "guards": {
     "signOutTitle": "Changes not uploaded yet",
@@ -120,7 +121,10 @@
     "goneAsideDetails": "It stays on this device. The sync badge can save it as a file.",
     "anotherDevice": "Another device",
     "otherDeviceStops": "The other device stops scoring.",
-    "keepOf": "Keep this score: {owner}"
+    "keepOf": "Keep this score: {owner}",
+    "unfinishedBody": "Your choice is made: this device's score is put aside, on this device only. The match can't be scored here until the other score is stored.",
+    "unfinished": "The other score couldn't be read or stored. Check the connection, then try again.",
+    "unfinishedFull": "This device's storage is full, so the other score couldn't be stored. Free some space, then try again."
   },
   "setAside": {
     "title": "Scores put aside, on this device only",

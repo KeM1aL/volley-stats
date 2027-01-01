@@ -9,7 +9,6 @@ import { LiveMatchHeader } from "@/components/matches/live/live-match-header";
 import { ScoreBoard } from "@/components/matches/live/score-board";
 import { StatTracker } from "@/components/matches/live/stat-tracker";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card } from "@/components/ui/card";
 import {
   Tooltip,
@@ -64,6 +63,7 @@ import { TakenOverBanner } from "@/components/sync/taken-over-banner";
 import { TwoScoresBanner } from "@/components/sync/two-scores-banner";
 import { OtherAccountNotice } from "@/components/sync/other-account-notice";
 import type { Chosen } from "@/components/sync/score-choice";
+import { UnfinishedNotice } from "@/components/sync/unfinished-notice";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { readMatchState } from "@/lib/matches/live-score-state";
 import { withLatePlayer } from "@/lib/matches/late-players";
@@ -168,11 +168,11 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   useAskIfReplaced(matchId, lost && !replaced);
   // The match on this device is being replaced by the server's record.
   const settling = tracked?.claim === "settling";
-  // Scoring is this device's but the server's match couldn't be read: blocked, with a retry, until it is.
+  // The last try to finish that failed.
   const [refreshFailed, setRefreshFailed] = useState(false);
   // Something of the match was recorded with another account and isn't sent, or chosen: that account settles it.
   const otherAccount = !!useSyncStatus()?.matches.some((match) => match.matchId === matchId && match.otherAccount);
-  const scoringBlocked = otherAccount || lost || settling || !!claimPrompt || claimBusy || refreshFailed;
+  const scoringBlocked = otherAccount || lost || settling || !!claimPrompt || claimBusy;
   const undoAvailable = !scoringBlocked && history.canUndo(matchState);
   const unsentCount = useMatchUnsentCount(matchId);
   useBeforeUnloadWhenUnsent(unsentCount > 0);
@@ -400,7 +400,16 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     return () => subscription.unsubscribe();
   }, [db, matchId, showMatch]);
 
-  /** Takes scoring from the other device (the "taken" dialog, the banner), or retries reading the match after that. */
+  /** Nobody scores the match as it is here now: this device asks for it, as when it opens the match. */
+  const askIfNobodyScores = async () => {
+    if (!db) return;
+    const [entry, match] = await Promise.all([db.syncManager.tracked.entry(matchId), db.matches.findOne(matchId).exec()]);
+    if (entry?.claim !== null || match?.status === "completed") return;
+    const load = latestLoad.current;
+    await ensureScorerClaim(SERVER_CHECK_BUDGET_MS, () => latestLoad.current === load);
+  };
+
+  /** Takes scoring from the other device (the "taken" dialog, the banner), or goes on with what stopped half way. */
   const takeScoring = async () => {
     if (!db) return;
     setClaimBusy(true);
@@ -422,6 +431,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         return;
       }
       await showMatch();
+      await askIfNobodyScores();
     } catch (error) {
       if (isClaimForbidden(error)) {
         setClaimPrompt({ kind: "forbidden" });
@@ -437,19 +447,13 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   /** The score choice ended: the match on this device is settled, and shown again if it changed (see `settled$`). */
   const onChoiceOver = async (chosen: Chosen | null) => {
     setChoosing(false);
-    if (!db || !chosen) return;
     if (chosen === "put-aside") {
       toast({ title: tSync("choice.goneAside"), description: tSync("choice.goneAsideDetails") });
       router.push(routes.matches());
       return;
     }
-    toast({ title: tSync("choice.kept"), description: tSync("choice.keptDetails") });
-    // Nobody scores the match whose score was kept: this device asks for it, as when it opens the match.
-    const [entry, match] = await Promise.all([db.syncManager.tracked.entry(matchId), db.matches.findOne(matchId).exec()]);
-    if (entry?.claim === null && match?.status !== "completed") {
-      const load = latestLoad.current;
-      await ensureScorerClaim(SERVER_CHECK_BUDGET_MS, () => latestLoad.current === load);
-    }
+    if (chosen) toast({ title: tSync("choice.kept"), description: tSync("choice.keptDetails") });
+    await askIfNobodyScores();
   };
 
   /** The "offline" dialog: scores here without knowing who else does; the match is settled once the server answers. */
@@ -755,25 +759,14 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   // What keeps this device from scoring, above the final score or instead of the scoring controls.
   const renderClaimNotice = () => {
     if (otherAccount) return <OtherAccountNotice />;
-    if (claimBusy || (settling && !refreshFailed)) {
+    if (claimBusy) {
       return (
         <div className="h-full flex items-center justify-center" role="status" aria-busy="true">
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary" />
         </div>
       );
     }
-    if (refreshFailed) {
-      return (
-        <Alert variant="destructive" className="m-2 w-auto" data-testid="refresh-failed">
-          <AlertDescription className="flex flex-col items-start gap-2">
-            <span>{tSync("claim.refreshFailed")}</span>
-            <Button size="sm" variant="outline" onClick={() => void takeScoring()} data-testid="retry-refresh">
-              {tSync("badge.retry")}
-            </Button>
-          </AlertDescription>
-        </Alert>
-      );
-    }
+    if (settling) return <UnfinishedNotice failed={refreshFailed} onRetry={() => void takeScoring()} />;
     if (lost) {
       const state = replaced ? "replaced" : "taken-over";
       return <TakenOverBanner holder={tracked.lostTo} state={state} onTakeBack={() => void takeScoring()} />;
@@ -787,7 +780,10 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     <ScoreChoiceDialog
       matchId={matchId}
       manager={db.syncManager}
-      onLater={() => setChoosing(false)}
+      onLater={() => {
+        setChoosing(false);
+        setRefreshFailed(settling);
+      }}
       onOver={(chosen) => void onChoiceOver(chosen)}
     />
   ) : (

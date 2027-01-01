@@ -64,12 +64,13 @@
     "never": "nunca",
     "forbiddenTitle": "No puedes registrar este partido",
     "forbiddenBody": "Solo el propietario de uno de los dos equipos puede registrar este partido.",
-    "refreshFailed": "El registro es tuyo, pero no se pudieron cargar los últimos datos — comprueba la conexión",
+    "refreshFailed": "Este dispositivo aún no tiene el partido actualizado, así que no se puede registrar aquí. Comprueba la conexión y el espacio libre de este dispositivo y vuelve a intentarlo.",
     "takeBackNeedsConnection": "Recuperar el registro requiere conexión. Vuelve a conectarte e inténtalo de nuevo.",
     "takeOverFailed": "No se pudo tomar el control: otro dispositivo está registrando este partido.",
     "notRecorded": "No registrado: otro dispositivo está registrando ahora este partido.",
     "screenReloaded": "El marcador de esta pantalla no estaba al día, así que no se registró nada. Se ha recargado: compruébalo y vuelve a marcar.",
-    "otherAccount": "Un marcador de este partido registrado con otra cuenta está esperando en este dispositivo. Inicia sesión con esa cuenta para enviarlo o para elegir. Hasta entonces, aquí el partido solo se puede consultar."
+    "otherAccount": "Un marcador de este partido registrado con otra cuenta está esperando en este dispositivo. Inicia sesión con esa cuenta para enviarlo o para elegir. Hasta entonces, aquí el partido solo se puede consultar.",
+    "refreshing": "Actualizando el partido en este dispositivo…"
   },
   "guards": {
     "signOutTitle": "Cambios aún no enviados",
@@ -120,7 +121,10 @@
     "goneAsideDetails": "Se queda en este dispositivo. El indicador de sincronización permite guardarlo en un archivo.",
     "anotherDevice": "Otro dispositivo",
     "otherDeviceStops": "El otro dispositivo deja de registrar.",
-    "keepOf": "Conservar este marcador: {owner}"
+    "keepOf": "Conservar este marcador: {owner}",
+    "unfinishedBody": "Ya has elegido: el marcador de este dispositivo está apartado, solo en este dispositivo. El partido no se puede registrar aquí hasta que se guarde el otro marcador.",
+    "unfinished": "No se pudo leer o guardar el otro marcador. Comprueba la conexión y vuelve a intentarlo.",
+    "unfinishedFull": "El almacenamiento de este dispositivo está lleno y no se pudo guardar el otro marcador. Libera espacio y vuelve a intentarlo."
   },
   "setAside": {
     "title": "Marcadores apartados, solo en este dispositivo",

@@ -1,7 +1,7 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keepChoice, putGoneAside, readChoice, type ChoiceView } from "@/components/sync/score-choice";
-import { ScoreChoicePanel } from "@/components/sync/score-choice-dialog";
+import { ScoreChoicePanel, withoutConnection } from "@/components/sync/score-choice-dialog";
 import type { BothScores } from "@/lib/rxdb/sync/manager";
 import type { ScoreSummary, Side } from "@/lib/rxdb/sync/match-record";
 import { ReplaceError } from "@/lib/rxdb/sync/replace-record";
@@ -138,6 +138,26 @@ describe("the two scores on screen", () => {
     expect(has(html, "changed") && has(html, "keep-here")).toBe(true);
   });
 
+  it("once the other score was chosen and can't be stored, says so, and only offers to try again", () => {
+    const unfinished = view({ scores: null, error: "choice.unfinishedFull", unfinished: true });
+    const html = render({ view: unfinished });
+    expect(html).toContain("score is put aside");
+    expect(html).toContain("Free some space, then try again");
+    expect(html).not.toContain("Nothing is sent or removed until you choose");
+    expect(html).not.toContain("nothing changed");
+    expect(has(html, "retry") && has(html, "later")).toBe(true);
+    expect(has(html, "keep-here") || has(html, "keep-server")).toBe(false);
+  });
+
+  it("without a connection, both scores stay where they are, unless one was already chosen", () => {
+    expect(withoutConnection(view()).error).toBe("choice.needsConnection");
+    expect(withoutConnection(null).error).toBe("choice.needsConnection");
+    const html = render({ view: withoutConnection(view({ scores: null, error: "choice.unfinishedFull", unfinished: true })), onRetry: null });
+    expect(html).toContain("score is put aside");
+    expect(html).not.toContain("Both scores stay where they are");
+    expect(has(html, "later")).toBe(true);
+  });
+
   it("shows no number and nothing to keep when the server can't be read, but can always be left", () => {
     const html = render({ view: view({ scores: null, error: "choice.needsConnection" }), onRetry: null });
     expect(html).toContain("Choosing needs a connection");
@@ -156,6 +176,8 @@ describe("the two scores on screen", () => {
       { view: view({ scores: null, error: "choice.needsConnection" }) },
       { view: view({ error: "choice.storageFull" }) },
       { view: view({ scores: null, error: "choice.gone", gone: true }) },
+      { view: view({ scores: null, error: "choice.unfinished", unfinished: true }) },
+      { view: view({ scores: null, error: "choice.unfinishedFull", unfinished: true }) },
       { view: null },
     ];
     for (const props of views) {
@@ -170,7 +192,7 @@ describe("what a try leads to", () => {
   beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => undefined));
   afterEach(() => vi.restoreAllMocks());
   const chooser = (keep: () => Promise<unknown>, read: () => Promise<unknown> = async () => shown) =>
-    ({ keepScore: vi.fn(keep), readBothScores: vi.fn(read) }) as any;
+    ({ keepScore: vi.fn(keep), readBothScores: vi.fn(read), isSettling: vi.fn(async () => false) }) as any;
   const failure = (code: string, kind: "permanent" | "temporary" = "permanent") =>
     chooser(async () => {
       throw new ReplaceError({ kind, code: code as any });
@@ -225,6 +247,18 @@ describe("what a try leads to", () => {
   ])("names a full storage as such, and leaves both scores to choose from (%s)", async (_, error) => {
     const full = chooser(async () => Promise.reject(error));
     expect(await keepChoice(full, "m1", "server", shown)).toMatchObject({ view: { scores: shown, error: "choice.storageFull" } });
+  });
+
+  it.each([
+    ["a full storage", new Error("QuotaExceededError"), "choice.unfinishedFull"],
+    ["no connection", new Error("offline"), "choice.unfinished"],
+    ["a refusal", new ScorerRpcError("P0002", "match not found", 404), "choice.unfinished"],
+  ])("once the other score was chosen, a failure never says that nothing changed (%s)", async (_, error, text) => {
+    const fail = async () => Promise.reject(error);
+    const manager = { ...chooser(fail, fail), isSettling: async () => true };
+    const step = { kind: "view", view: { scores: null, changed: false, error: text, unfinished: true } };
+    expect(await keepChoice(manager, "m1", "server", shown)).toEqual(step);
+    expect(await readChoice(manager, "m1")).toEqual(step);
   });
 
   it("a match that is gone can only be put aside", async () => {

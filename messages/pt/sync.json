@@ -64,12 +64,13 @@
     "never": "nunca",
     "forbiddenTitle": "Não pode registar esta partida",
     "forbiddenBody": "Só o proprietário de uma das duas equipas pode registar esta partida.",
-    "refreshFailed": "O registo é seu, mas não foi possível carregar os dados mais recentes — verifique a ligação",
+    "refreshFailed": "Este dispositivo ainda não tem o jogo atualizado, por isso não pode ser registado aqui. Verifique a ligação e o espaço livre neste dispositivo e tente novamente.",
     "takeBackNeedsConnection": "Retomar o registo requer ligação. Volte a ligar-se e tente novamente.",
     "takeOverFailed": "Não foi possível assumir o registo: outro dispositivo está a registar esta partida.",
     "notRecorded": "Não registado: outro dispositivo está agora a registar esta partida.",
     "screenReloaded": "A pontuação neste ecrã estava desatualizada, por isso nada foi registado. Foi recarregada: verifique-a e registe de novo.",
-    "otherAccount": "Uma pontuação desta partida registada com outra conta está à espera neste dispositivo. Inicie sessão com essa conta para a enviar ou para escolher. Até lá, aqui a partida só pode ser consultada."
+    "otherAccount": "Uma pontuação desta partida registada com outra conta está à espera neste dispositivo. Inicie sessão com essa conta para a enviar ou para escolher. Até lá, aqui a partida só pode ser consultada.",
+    "refreshing": "A atualizar o jogo neste dispositivo…"
   },
   "guards": {
     "signOutTitle": "Alterações ainda não enviadas",
@@ -120,7 +121,10 @@
     "goneAsideDetails": "Fica neste dispositivo. O indicador de sincronização permite guardá-la num ficheiro.",
     "anotherDevice": "Outro dispositivo",
     "otherDeviceStops": "O outro dispositivo deixa de registar.",
-    "keepOf": "Manter esta pontuação: {owner}"
+    "keepOf": "Manter esta pontuação: {owner}",
+    "unfinishedBody": "A escolha está feita: a pontuação deste dispositivo está posta de lado, só neste dispositivo. O jogo não pode ser registado aqui até a outra pontuação ser guardada.",
+    "unfinished": "Não foi possível ler ou guardar a outra pontuação. Verifique a ligação e tente novamente.",
+    "unfinishedFull": "O armazenamento deste dispositivo está cheio e não foi possível guardar a outra pontuação. Liberte espaço e tente novamente."
   },
   "setAside": {
     "title": "Pontuações postas de lado, só neste dispositivo",

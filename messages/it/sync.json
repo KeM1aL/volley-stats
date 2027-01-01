@@ -64,12 +64,13 @@
     "never": "mai",
     "forbiddenTitle": "Non puoi segnare questa partita",
     "forbiddenBody": "Solo il proprietario di una delle due squadre può segnare questa partita.",
-    "refreshFailed": "Il punteggio è tuo, ma non è stato possibile caricare gli ultimi dati — controlla la connessione",
+    "refreshFailed": "Questo dispositivo non ha ancora la partita aggiornata, quindi non si può registrare qui. Controlla la connessione e lo spazio libero su questo dispositivo, poi riprova.",
     "takeBackNeedsConnection": "Per riprendere il punteggio serve una connessione. Torna online e riprova.",
     "takeOverFailed": "Impossibile prendere il controllo: un altro dispositivo sta segnando questa partita.",
     "notRecorded": "Non registrato: ora un altro dispositivo sta segnando questa partita.",
     "screenReloaded": "Il punteggio su questa schermata non era aggiornato, quindi non è stato registrato nulla. È stato ricaricato: controllalo e segna di nuovo.",
-    "otherAccount": "Un punteggio di questa partita registrato con un altro account è in attesa su questo dispositivo. Accedi con quell'account per inviarlo o per scegliere. Fino ad allora, qui la partita si può solo consultare."
+    "otherAccount": "Un punteggio di questa partita registrato con un altro account è in attesa su questo dispositivo. Accedi con quell'account per inviarlo o per scegliere. Fino ad allora, qui la partita si può solo consultare.",
+    "refreshing": "Aggiornamento della partita su questo dispositivo…"
   },
   "guards": {
     "signOutTitle": "Modifiche non ancora inviate",
@@ -120,7 +121,10 @@
     "goneAsideDetails": "Resta su questo dispositivo. L'indicatore di sincronizzazione permette di salvarlo in un file.",
     "anotherDevice": "Un altro dispositivo",
     "otherDeviceStops": "L'altro dispositivo smette di segnare.",
-    "keepOf": "Mantieni questo punteggio: {owner}"
+    "keepOf": "Mantieni questo punteggio: {owner}",
+    "unfinishedBody": "La scelta è fatta: il punteggio di questo dispositivo è messo da parte, solo su questo dispositivo. La partita non si può registrare qui finché l'altro punteggio non è salvato.",
+    "unfinished": "Non è stato possibile leggere o salvare l'altro punteggio. Controlla la connessione, poi riprova.",
+    "unfinishedFull": "La memoria di questo dispositivo è piena: non è stato possibile salvare l'altro punteggio. Libera spazio, poi riprova."
   },
   "setAside": {
     "title": "Punteggi messi da parte, solo su questo dispositivo",

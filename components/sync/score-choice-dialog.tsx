@@ -19,6 +19,10 @@ import { ScoreCards, ScoreChoiceSummary } from "./score-choice-cards";
 
 const OFFLINE: ChoiceView = { scores: null, changed: false, error: "choice.needsConnection" };
 
+/** What it shows once the connection is lost: a choice that was made, and isn't finished, stays made. */
+export const withoutConnection = (view: ChoiceView | null): ChoiceView =>
+  view?.unfinished ? { ...view, error: "choice.unfinished" } : OFFLINE;
+
 /** The dialog as it is at one moment. */
 export function ScoreChoicePanel({
   view,
@@ -54,6 +58,7 @@ export function ScoreChoicePanel({
 
   const scores = view?.scores ?? null;
   const isConfirming = confirming !== null && scores !== null;
+  const body = view?.unfinished ? "choice.unfinishedBody" : "choice.body";
   return (
     <AlertDialogContent
       ref={content}
@@ -68,7 +73,7 @@ export function ScoreChoicePanel({
     >
       <AlertDialogHeader className="shrink-0 space-y-1 text-left">
         <AlertDialogTitle>{t(isConfirming ? "choice.confirmTitle" : "choice.title")}</AlertDialogTitle>
-        <AlertDialogDescription>{t(isConfirming ? "choice.confirmBody" : "choice.body")}</AlertDialogDescription>
+        <AlertDialogDescription>{t(isConfirming ? "choice.confirmBody" : body)}</AlertDialogDescription>
       </AlertDialogHeader>
 
       <div ref={scroller} className="min-h-0 flex-1 space-y-3 overflow-y-auto">
@@ -111,7 +116,7 @@ export function ScoreChoicePanel({
               </Button>
             )}
             {view && !scores && !view.gone && onRetry && (
-              <Button variant="outline" onClick={onRetry}>
+              <Button variant="outline" onClick={onRetry} data-testid="score-choice-retry">
                 {t("badge.retry")}
               </Button>
             )}
@@ -161,17 +166,15 @@ export function ScoreChoiceDialog({
   }, []);
 
   useEffect(() => {
-    if (!isOnline) {
-      follow({ kind: "view", view: OFFLINE });
-      return;
-    }
+    if (!isOnline) return;
     let current = true;
-    setView(null);
     void readChoice(manager, matchId).then((step) => {
       if (current) follow(step);
     });
     return () => {
       current = false;
+      // Read again; a choice that was made, and isn't finished, stays on screen without a connection.
+      setView((shown) => (shown?.unfinished ? shown : null));
     };
   }, [manager, matchId, isOnline, reads, follow]);
 
@@ -183,6 +186,10 @@ export function ScoreChoiceDialog({
       setKeeping(false);
     }
   };
+  const retry = () => {
+    setView(null);
+    setReads((count) => count + 1);
+  };
   const keep = () => {
     if (confirming && view?.scores) void run(keepChoice(manager, matchId, confirming, view.scores));
   };
@@ -190,14 +197,14 @@ export function ScoreChoiceDialog({
   return (
     <AlertDialog open onOpenChange={(open) => !open && !keeping && onLater()}>
       <ScoreChoicePanel
-        view={view}
-        confirming={confirming}
+        view={isOnline ? view : withoutConnection(view)}
+        confirming={isOnline ? confirming : null}
         keeping={keeping}
         onKeep={setConfirming}
         onBack={() => setConfirming(null)}
         onConfirm={keep}
         onPutAside={() => void run(putGoneAside(manager, matchId))}
-        onRetry={isOnline ? () => setReads((count) => count + 1) : null}
+        onRetry={isOnline ? retry : null}
         onLater={onLater}
       />
     </AlertDialog>

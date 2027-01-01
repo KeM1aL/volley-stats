@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
 import { OtherAccountNotice } from "@/components/sync/other-account-notice";
 import { TwoScoresBanner } from "@/components/sync/two-scores-banner";
+import { UnfinishedNotice } from "@/components/sync/unfinished-notice";
 import { askUntilReplaced } from "@/hooks/use-ask-if-replaced";
 import { renderHtml } from "../helpers/render";
 
@@ -58,6 +59,25 @@ describe("the match is scored on two devices", () => {
     expect(page).toContain("const scoringBlocked = otherAccount ||");
     expect(page).toContain("if (otherAccount) return <OtherAccountNotice />;");
     expect(page).toContain("prompt={otherAccount ? null : claimPrompt}");
+  });
+
+  it.each(LOCALES)("while the match becomes the server's, says so, always with a way to go on (%s)", async (locale) => {
+    const sync = await messages(locale);
+    for (const failed of [false, true]) {
+      const html = renderHtml(createElement(UnfinishedNotice, { failed, onRetry: vi.fn() }), { locale, messages: { sync } });
+      expect(html).toContain(`data-testid="${failed ? "refresh-failed" : "refreshing"}"`);
+      expect(html).toContain('data-testid="retry-refresh"');
+      expect(html).toContain(sync.badge.retry);
+      expect(html).not.toContain("claim.");
+    }
+  });
+
+  // No state of the page without a button: a spinner alone is only for what this page is doing itself.
+  it("which the live page shows whatever led there", () => {
+    const page = fs.readFileSync(path.resolve(__dirname, "../../../app/matches/live/page.tsx"), "utf8");
+    expect(page).toContain("if (settling) return <UnfinishedNotice failed={refreshFailed} onRetry={() => void takeScoring()} />;");
+    const spinner = page.slice(page.indexOf("const renderClaimNotice"), page.indexOf("if (settling) return <UnfinishedNotice"));
+    expect(spinner.match(/if \(.*\) \{/g)).toEqual(["if (claimBusy) {"]);
   });
 
   it.each(LOCALES)("which the notice says (%s)", async (locale) => {
