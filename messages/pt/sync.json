@@ -49,15 +49,15 @@
   },
   "claim": {
     "takenTitle": "Outra pessoa está a registar esta partida",
-    "takenBody": "{name} está a registar esta partida em {device} (últimos dados recebidos às {time}).",
+    "takenBody": "{name} está a registar esta partida em {device} (últimos dados recebidos: {time}).",
     "takenWarning": "Se assumir o registo, continua a partir da pontuação do servidor.",
     "takeOver": "Assumir o registo",
     "cancel": "Cancelar",
     "offlineTitle": "Não é possível verificar quem regista",
     "offlineBody": "Está offline, por isso a aplicação não consegue verificar se outra pessoa está a registar esta partida. Registar neste dispositivo?",
     "offlineConfirm": "Registar neste dispositivo",
-    "takenOverBanner": "O registo foi assumido por {name} em {device} às {time}.",
-    "replacedBanner": "Foi mantida a pontuação de outro dispositivo para esta partida: {name} regista-a em {device} desde as {time}.",
+    "takenOverBanner": "O registo foi assumido por {name} em {device} ({time}).",
+    "replacedBanner": "Foi mantida a pontuação de outro dispositivo para esta partida: {name} regista-a em {device} (desde: {time}).",
     "takeBackTitle": "Retomar o registo?",
     "takeBackBody": "Este dispositivo continua a partir da pontuação do servidor, e {name} deixa de registar.",
     "takeBackConfirm": "Retomar o registo",
@@ -68,19 +68,21 @@
     "takeBackNeedsConnection": "Retomar o registo requer ligação. Volte a ligar-se e tente novamente.",
     "takeOverFailed": "Não foi possível assumir o registo: outro dispositivo está a registar esta partida.",
     "notRecorded": "Não registado: outro dispositivo está agora a registar esta partida.",
-    "screenReloaded": "A pontuação neste ecrã estava desatualizada, por isso nada foi registado. Foi recarregada: verifique-a e registe de novo."
+    "screenReloaded": "A pontuação neste ecrã estava desatualizada, por isso nada foi registado. Foi recarregada: verifique-a e registe de novo.",
+    "otherAccount": "Uma pontuação desta partida registada com outra conta está à espera neste dispositivo. Inicie sessão com essa conta para a enviar ou para escolher. Até lá, aqui a partida só pode ser consultada."
   },
   "guards": {
     "signOutTitle": "Alterações ainda não enviadas",
     "signOutBody": "{count, plural, one {# alteração deste dispositivo não foi enviada} other {# alterações deste dispositivo não foram enviadas}}. Ficam neste dispositivo e serão enviadas quando voltar a iniciar sessão.",
     "signOutConfirm": "Terminar sessão mesmo assim",
     "clearBlocked": "Parte destes dados está só neste dispositivo: alterações ainda não enviadas, uma pontuação por escolher ou uma pontuação posta de lado. O indicador de sincronização diz quais.",
-    "resetBlocked": "A base de dados local ainda tem alterações não enviadas ou pontuações postas de lado, por isso não foi reposta. Volte a ligar-se e aguarde até tudo estar guardado.",
+    "resetBlocked": "A base de dados local não foi reposta: contém dados que estão só neste dispositivo. Volte a carregar a aplicação. Se abrir, aguarde o envio das alterações, escolha a pontuação das partidas registadas em dois dispositivos e guarde o ficheiro de cada pontuação posta de lado. O botão vermelho abaixo elimina estes dados de vez.",
     "forceReset": "Eliminar os dados locais mesmo assim",
     "forceResetTitle": "Eliminar os dados locais?",
     "forceResetBody": "As alterações que nunca foram enviadas e as pontuações postas de lado existem só neste dispositivo: perder-se-ão para sempre. Faça isto apenas se não puder esperar que sejam guardadas.",
     "forceResetConfirm": "Eliminar os dados locais",
-    "clearSetAside": "Há pontuações postas de lado que estão só neste dispositivo, por isso a cache local não pode ser eliminada. O indicador de sincronização permite guardar os seus ficheiros."
+    "clearSetAside": "Há pontuações postas de lado que estão só neste dispositivo, por isso a cache local não pode ser eliminada. O indicador de sincronização permite guardar os seus ficheiros.",
+    "signOutChoice": "Uma partida registada em dois dispositivos espera que escolha a pontuação a manter. Até voltar a iniciar sessão e escolher, a pontuação deste dispositivo não é enviada."
   },
   "choice": {
     "title": "Esta partida foi registada em dois dispositivos",
@@ -95,7 +97,7 @@
     "statistics": "Estatísticas",
     "events": "Eventos",
     "lastAction": "Última ação",
-    "mayHaveMore": "Este dispositivo pode ainda ter ações por enviar. Última receção às {time}.",
+    "mayHaveMore": "Pode ainda ter ações por enviar. Última receção: {time}.",
     "incomplete": "O início da partida não foi transferido para aqui.",
     "keep": "Manter esta pontuação",
     "later": "Decidir mais tarde",
@@ -110,7 +112,15 @@
     "otherStops": "{name} deixa de registar no outro dispositivo.",
     "thenShowsServer": "Este dispositivo mostra depois a pontuação do servidor.",
     "kept": "Pontuação mantida",
-    "keptDetails": "A outra fica posta de lado neste dispositivo. O indicador de sincronização permite guardá-la num ficheiro."
+    "keptDetails": "A outra fica posta de lado neste dispositivo. O indicador de sincronização permite guardá-la num ficheiro.",
+    "storageFull": "O armazenamento deste dispositivo está cheio: nada mudou. Liberte espaço e escolha de novo.",
+    "gone": "Esta partida já não existe no servidor, por isso a pontuação deste dispositivo não pode ser enviada. Pode pô-la de lado: fica neste dispositivo e o indicador de sincronização permite guardá-la num ficheiro.",
+    "putAside": "Pôr esta pontuação de lado",
+    "goneAside": "Pontuação posta de lado",
+    "goneAsideDetails": "Fica neste dispositivo. O indicador de sincronização permite guardá-la num ficheiro.",
+    "anotherDevice": "Outro dispositivo",
+    "otherDeviceStops": "O outro dispositivo deixa de registar.",
+    "keepOf": "Manter esta pontuação: {owner}"
   },
   "setAside": {
     "title": "Pontuações postas de lado, só neste dispositivo",

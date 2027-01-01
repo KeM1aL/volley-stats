@@ -109,7 +109,7 @@
     "title": "Eliminar conta",
     "description": "Elimina a sua conta de forma permanente. Jogos e estatísticas ficam nas suas equipas.",
     "button": "Eliminar conta",
-    "unsentBlocked": "Aguarde até as suas alterações serem enviadas antes de eliminar a conta.",
+    "unsentBlocked": "Aguarde até as suas alterações serem enviadas e escolha a pontuação das partidas registadas em dois dispositivos antes de eliminar a conta.",
     "dialogTitle": "Eliminar a sua conta?",
     "deleted": "Eliminado: o seu acesso, o seu perfil, as suas associações a clubes e equipas.",
     "kept": "Mantido: os jogos e estatísticas, e as equipas que entrega.",

@@ -46,6 +46,7 @@ import {
 } from "@/lib/commands/match-commands";
 import { useAskIfReplaced } from "@/hooks/use-ask-if-replaced";
 import { useOnlineStatus } from "@/hooks/use-online-status";
+import { useSyncStatus } from "@/hooks/use-sync-status";
 import { useSetLineup } from "@/hooks/use-set-lineup";
 import { useMatchApi } from "@/hooks/use-match-api";
 import { useAuth } from "@/contexts/auth-context";
@@ -61,6 +62,8 @@ import { ScorerClaimDialog } from "@/components/sync/scorer-claim-dialog";
 import { ScoreChoiceDialog } from "@/components/sync/score-choice-dialog";
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
 import { TwoScoresBanner } from "@/components/sync/two-scores-banner";
+import { OtherAccountNotice } from "@/components/sync/other-account-notice";
+import type { Chosen } from "@/components/sync/score-choice";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { readMatchState } from "@/lib/matches/live-score-state";
 import { withLatePlayer } from "@/lib/matches/late-players";
@@ -77,7 +80,6 @@ import {
   type ClaimPrompt,
 } from "@/lib/rxdb/sync/claim-flow";
 import type { SyncManager } from "@/lib/rxdb/sync/manager";
-import type { Side } from "@/lib/rxdb/sync/match-record";
 import type { TrackedMatch } from "@/lib/rxdb/sync/tracked-matches";
 import { useRouteId } from "@/hooks/use-route-id";
 import { routes } from "@/lib/routes";
@@ -168,7 +170,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const settling = tracked?.claim === "settling";
   // Scoring is this device's but the server's match couldn't be read: blocked, with a retry, until it is.
   const [refreshFailed, setRefreshFailed] = useState(false);
-  const scoringBlocked = lost || settling || !!claimPrompt || claimBusy || refreshFailed;
+  // Something of the match was recorded with another account and isn't sent, or chosen: that account settles it.
+  const otherAccount = !!useSyncStatus()?.matches.some((match) => match.matchId === matchId && match.otherAccount);
+  const scoringBlocked = otherAccount || lost || settling || !!claimPrompt || claimBusy || refreshFailed;
   const undoAvailable = !scoringBlocked && history.canUndo(matchState);
   const unsentCount = useMatchUnsentCount(matchId);
   useBeforeUnloadWhenUnsent(unsentCount > 0);
@@ -431,9 +435,14 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   };
 
   /** The score choice ended: the match on this device is settled, and shown again if it changed (see `settled$`). */
-  const onChoiceOver = async (kept: Side | null) => {
+  const onChoiceOver = async (chosen: Chosen | null) => {
     setChoosing(false);
-    if (!db || !kept) return;
+    if (!db || !chosen) return;
+    if (chosen === "put-aside") {
+      toast({ title: tSync("choice.goneAside"), description: tSync("choice.goneAsideDetails") });
+      router.push(routes.matches());
+      return;
+    }
     toast({ title: tSync("choice.kept"), description: tSync("choice.keptDetails") });
     // Nobody scores the match whose score was kept: this device asks for it, as when it opens the match.
     const [entry, match] = await Promise.all([db.syncManager.tracked.entry(matchId), db.matches.findOne(matchId).exec()]);
@@ -745,6 +754,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   // What keeps this device from scoring, above the final score or instead of the scoring controls.
   const renderClaimNotice = () => {
+    if (otherAccount) return <OtherAccountNotice />;
     if (claimBusy || (settling && !refreshFailed)) {
       return (
         <div className="h-full flex items-center justify-center" role="status" aria-busy="true">
@@ -778,11 +788,11 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       matchId={matchId}
       manager={db.syncManager}
       onLater={() => setChoosing(false)}
-      onOver={(kept) => void onChoiceOver(kept)}
+      onOver={(chosen) => void onChoiceOver(chosen)}
     />
   ) : (
     <ScorerClaimDialog
-      prompt={claimPrompt}
+      prompt={otherAccount ? null : claimPrompt}
       busy={claimBusy}
       onCancel={() => router.push(routes.matches())}
       onConfirm={() => void (claimPrompt?.kind === "taken" ? takeScoring() : scoreOffline())}

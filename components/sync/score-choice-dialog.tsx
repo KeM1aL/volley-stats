@@ -14,7 +14,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useOnlineStatus } from "@/hooks/use-online-status";
 import type { SyncManager } from "@/lib/rxdb/sync/manager";
 import type { Side } from "@/lib/rxdb/sync/match-record";
-import { keepChoice, readChoice, type ChoiceStep, type ChoiceView } from "./score-choice";
+import { keepChoice, putGoneAside, readChoice, type ChoiceStep, type ChoiceView, type Chosen } from "./score-choice";
 import { ScoreCards, ScoreChoiceSummary } from "./score-choice-cards";
 
 const OFFLINE: ChoiceView = { scores: null, changed: false, error: "choice.needsConnection" };
@@ -28,6 +28,7 @@ export function ScoreChoicePanel({
   onBack,
   onConfirm,
   onRetry,
+  onPutAside,
   onLater,
 }: {
   /** null: being read. */
@@ -39,6 +40,8 @@ export function ScoreChoicePanel({
   onConfirm: () => void;
   /** null: offline, there is nothing to try. */
   onRetry: (() => void) | null;
+  /** For a match that is gone from the server. */
+  onPutAside: () => void;
   onLater: () => void;
 }) {
   const t = useTranslations("sync");
@@ -101,12 +104,18 @@ export function ScoreChoicePanel({
           </>
         ) : (
           <>
-            {view && !scores && onRetry && (
+            {view?.gone && (
+              <Button disabled={keeping} onClick={onPutAside} data-testid="score-choice-put-aside">
+                {keeping && <LoadingSpinner size="sm" className="mr-2" />}
+                {t("choice.putAside")}
+              </Button>
+            )}
+            {view && !scores && !view.gone && onRetry && (
               <Button variant="outline" onClick={onRetry}>
                 {t("badge.retry")}
               </Button>
             )}
-            <Button variant="ghost" onClick={onLater} data-testid="score-choice-later">
+            <Button variant="ghost" disabled={keeping} onClick={onLater} data-testid="score-choice-later">
               {t("choice.later")}
             </Button>
           </>
@@ -130,8 +139,8 @@ export function ScoreChoiceDialog({
   manager: SyncManager;
   /** Closed without choosing. */
   onLater: () => void;
-  /** Nothing is left to choose. `kept`: the score this person just kept (null: it settled otherwise). */
-  onOver: (kept: Side | null) => void;
+  /** Nothing is left to choose. `chosen`: what this person just did (null: it settled otherwise). */
+  onOver: (chosen: Chosen | null) => void;
 }) {
   const { isOnline } = useOnlineStatus();
   // null: being read.
@@ -147,7 +156,7 @@ export function ScoreChoiceDialog({
 
   const follow = useCallback((step: ChoiceStep) => {
     setConfirming(null);
-    if (step.kind === "over") over.current(step.kept);
+    if (step.kind === "over") over.current(step.chosen);
     else setView(step.view);
   }, []);
 
@@ -166,14 +175,16 @@ export function ScoreChoiceDialog({
     };
   }, [manager, matchId, isOnline, reads, follow]);
 
-  const keep = async () => {
-    if (!confirming || !view?.scores) return;
+  const run = async (choosing: Promise<ChoiceStep>) => {
     setKeeping(true);
     try {
-      follow(await keepChoice(manager, matchId, confirming, view.scores));
+      follow(await choosing);
     } finally {
       setKeeping(false);
     }
+  };
+  const keep = () => {
+    if (confirming && view?.scores) void run(keepChoice(manager, matchId, confirming, view.scores));
   };
 
   return (
@@ -184,7 +195,8 @@ export function ScoreChoiceDialog({
         keeping={keeping}
         onKeep={setConfirming}
         onBack={() => setConfirming(null)}
-        onConfirm={() => void keep()}
+        onConfirm={keep}
+        onPutAside={() => void run(putGoneAside(manager, matchId))}
         onRetry={isOnline ? () => setReads((count) => count + 1) : null}
         onLater={onLater}
       />

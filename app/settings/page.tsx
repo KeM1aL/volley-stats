@@ -39,7 +39,7 @@ import { Label } from "@/components/ui/label";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
 import { useSyncStatus } from "@/hooks/use-sync-status";
-import { useSetAsideCount, useUnsentBreakdownFor, useUnsentCountFor } from "@/hooks/use-unsent-guard";
+import { useSetAsideCount, useUnsentCountFor } from "@/hooks/use-unsent-guard";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "@/lib/rxdb/sync/types";
 import { useAuth } from "@/contexts/auth-context";
 import {
@@ -98,14 +98,19 @@ export default function SettingsPage() {
   // null (not counted yet) blocks too: clearing stays disabled until nothing unsent is confirmed.
   const unsentStats = useUnsentCountFor(STATS_TABLES);
   const unsentMatchData = useUnsentCountFor(MATCH_COLLECTIONS);
-  const unsentMatchBreakdown = useUnsentBreakdownFor(MATCH_COLLECTIONS);
   const syncStatus = useSyncStatus();
-  // A match scored on two devices may have rows that count as sent and that the server hasn't.
-  const toChoose = !syncStatus || syncStatus.matches.some((match) => match.choice);
-  const statsClearBlocked = unsentStats !== 0 || toChoose;
-  const matchDataClearBlocked = unsentMatchData !== 0 || toChoose;
-  const setAsideCount = useSetAsideCount();
   const { localDb: db } = useLocalDb();
+  const toChoose = !syncStatus || syncStatus.matches.some((match) => match.choice);
+  // A match scored on two devices may have rows that count as sent and that the server hasn't, another account's too.
+  const waits = toChoose || syncStatus.matches.some((match) => match.otherAccount);
+  const statsClearBlocked = unsentStats !== 0 || waits;
+  // What this account has to settle before it is deleted; a match to choose the score of may have no unsent change.
+  const ownUnsent = db && syncStatus && {
+    pending: Math.max(syncStatus.pendingCount, toChoose ? 1 : 0),
+    rejected: syncStatus.rejectedCount,
+  };
+  const matchDataClearBlocked = unsentMatchData !== 0 || waits;
+  const setAsideCount = useSetAsideCount();
   const { theme, setTheme } = useTheme();
   const { session, reloadUser, user } = useAuth();
   const profileName = [user?.profile?.first_name, user?.profile?.last_name].filter(Boolean).join(" ");
@@ -794,9 +799,11 @@ export default function SettingsPage() {
         <DeleteAccountCard
           email={session.user.email}
           userId={session.user.id}
-          unsentChanges={db ? unsentMatchBreakdown : null}
+          unsentChanges={ownUnsent || null}
           setAsideCount={setAsideCount ?? 0}
-          hasSetAside={async () => !db || (await db.syncManager.setAside.list()).length > 0}
+          keepsDatabase={async () =>
+            !db || (await hasUnsentChanges(MATCH_COLLECTIONS)) || (await db.syncManager.setAside.list()).length > 0
+          }
           onDiscardRejected={() => (db ? db.syncManager.discardRejected() : Promise.reject(new Error("local database not open")))}
         />
       )}

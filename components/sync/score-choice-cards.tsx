@@ -31,7 +31,7 @@ function Numbers({ summary }: { summary: ScoreSummary }) {
 function ScoreCard({ side, scores, onKeep }: { side: Side; scores: BothScores; onKeep: (side: Side) => void }) {
   const t = useTranslations("sync");
   const { here, server } = scores;
-  const owner = side === "here" ? t("choice.thisDevice") : (server.holder.name ?? t("badge.unknownScorer"));
+  const owner = side === "here" ? t("choice.thisDevice") : (server.holder.name ?? t("choice.anotherDevice"));
   return (
     <section className="flex flex-col gap-2 rounded-lg border p-3" data-testid={`score-choice-${side}`}>
       <div className="flex items-start justify-between gap-2">
@@ -45,13 +45,14 @@ function ScoreCard({ side, scores, onKeep }: { side: Side; scores: BothScores; o
           </Badge>
         )}
       </div>
-      <Numbers summary={scores[side]} />
+      {/* Above the numbers: on a small screen in landscape, what is under them has to be scrolled to. */}
       {side === "server" && (
         <p className="text-xs text-muted-foreground">
           {t("choice.mayHaveMore", { time: formatTime(server.holder.lastActivityAt) ?? t("claim.never") })}
         </p>
       )}
       {side === "here" && here.incomplete && <p className="text-xs text-muted-foreground">{t("choice.incomplete")}</p>}
+      <Numbers summary={scores[side]} />
       <Button
         variant="outline"
         // Always in reach, however little of the card fits on the screen.
@@ -59,6 +60,7 @@ function ScoreCard({ side, scores, onKeep }: { side: Side; scores: BothScores; o
         // The server refuses a score without any set.
         disabled={side === "here" && here.sets.length === 0}
         onClick={() => onKeep(side)}
+        aria-label={t("choice.keepOf", { owner })}
         data-testid={`score-choice-keep-${side}`}
       >
         {t("choice.keep")}
@@ -84,12 +86,13 @@ export function ScoreChoiceSummary({ scores, side }: { scores: BothScores; side:
   const t = useTranslations("sync");
   const count = ({ sets, points, statistics, events }: ScoreSummary) =>
     t("choice.count", { sets: sets.length, points, statistics, events });
-  const name = scores.server.holder.name ?? t("badge.unknownScorer");
+  const { name } = scores.server.holder;
+  const otherStops = name ? t("choice.otherStops", { name }) : t("choice.otherDeviceStops");
   return (
     <div className="space-y-2 text-sm">
       <p>{t("choice.willKeep", { count: count(scores[side]) })}</p>
       <p>{t("choice.willSetAside", { count: count(scores[side === "here" ? "server" : "here"]) })}</p>
-      <p>{side === "here" ? t("choice.otherStops", { name }) : t("choice.thenShowsServer")}</p>
+      <p>{side === "here" ? otherStops : t("choice.thenShowsServer")}</p>
     </div>
   );
 }

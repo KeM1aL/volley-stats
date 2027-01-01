@@ -30,25 +30,31 @@ import {
   type TeamChoice,
   type TeamToDecide,
 } from "@/lib/auth/delete-account";
-import type { UnsentBreakdown } from "@/hooks/use-unsent-guard";
 import { DiscardBlockedError } from "@/lib/rxdb/sync/errors";
 
 const DELETE = "delete";
 
+export interface UnsentBreakdown {
+  /** Still waiting: to upload, or for this person to choose a score. */
+  pending: number;
+  /** Refused by the server: they will never upload (SyncManager.discardRejected drops them). */
+  rejected: number;
+}
+
 interface DeleteAccountCardProps {
   email: string;
   userId: string;
-  /** Live-match changes not uploaded, pending and refused; null while unknown (the local database is not open). */
+  /** This account's live-match changes not uploaded, pending and refused; null while unknown (the local database is not open). */
   unsentChanges: UnsentBreakdown | null;
   /** Scores put aside on this device: only this account can save its files. */
   setAsideCount: number;
-  /** Whether some are there right before the local database would be deleted. */
-  hasSetAside: () => Promise<boolean>;
+  /** Asked right before the local database would be deleted: it stays with scores put aside, or another account's changes. */
+  keepsDatabase: () => Promise<boolean>;
   /** Drops the changes the server refused (SyncManager.discardRejected). */
   onDiscardRejected: () => Promise<number>;
 }
 
-export function DeleteAccountCard({ email, userId, unsentChanges, setAsideCount, hasSetAside, onDiscardRejected }: DeleteAccountCardProps) {
+export function DeleteAccountCard({ email, userId, unsentChanges, setAsideCount, keepsDatabase, onDiscardRejected }: DeleteAccountCardProps) {
   const t = useTranslations("settings.deleteAccount");
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -145,7 +151,7 @@ export function DeleteAccountCard({ email, userId, unsentChanges, setAsideCount,
       setDeleting(false);
       return;
     }
-    // The account is gone: forget this device's traces of it, then reload (nothing is unsent, see the button guard).
+    // The account is gone: forget this device's traces of it, then reload (nothing of it is unsent, see the button guard).
     clearCachedUser();
     try {
       await supabase.auth.signOut({ scope: "local" });
@@ -159,8 +165,7 @@ export function DeleteAccountCard({ email, userId, unsentChanges, setAsideCount,
       // Storage unavailable: nothing to remove.
     }
     try {
-      // The scores put aside are in it, and the app never removes one.
-      if (!(await hasSetAside())) await removeRxDatabase(getDatabaseName(), getStorage());
+      if (!(await keepsDatabase())) await removeRxDatabase(getDatabaseName(), getStorage());
     } catch (removeError) {
       console.warn("Could not remove the local database:", removeError);
     }
