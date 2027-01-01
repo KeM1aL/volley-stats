@@ -48,11 +48,13 @@ export const matchConflictHandler: RxConflictHandler<any> = {
   },
 };
 
+/** Written by the scoring screen alone. A value may come back to the one known, after another the server took. */
+const SCORE_FIELDS = new Set(["status", "home_score", "away_score"]);
 const PLAYER_LISTS = new Set(["home_available_players", "away_available_players"]);
 
 /**
- * The match row is also edited on the website (date, place) and by the device that adds a late player: only what this
- * device changed since the version it knew replaces the server's, and the players of both are kept.
+ * The match row is also edited on the website (date, place) and by the device that adds a late player: only the score,
+ * and what this device changed since the version it knew, replace the server's, and the players of both are kept.
  */
 export const matchRowConflictHandler: RxConflictHandler<any> = {
   isEqual: matchConflictHandler.isEqual,
@@ -61,7 +63,7 @@ export const matchRowConflictHandler: RxConflictHandler<any> = {
     if (!known) return matchConflictHandler.resolve(input, context);
     const merged: Record<string, unknown> = { ...theirs };
     for (const field of Object.keys(mine)) {
-      if (docsEqual({ value: mine[field] }, { value: known[field] })) continue;
+      if (!SCORE_FIELDS.has(field) && docsEqual({ value: mine[field] }, { value: known[field] })) continue;
       merged[field] = PLAYER_LISTS.has(field) ? [...new Set([...(theirs[field] ?? []), ...(mine[field] ?? [])])] : mine[field];
     }
     return merged as typeof mine;

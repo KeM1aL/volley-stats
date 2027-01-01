@@ -86,7 +86,7 @@ describe("matchConflictHandler.resolve", () => {
 });
 
 describe("matchRowConflictHandler", () => {
-  const known = { id: "m1", location: "Gym", home_score: 0, home_available_players: ["p1"], away_available_players: ["q1"], _deleted: false };
+  const known = { id: "m1", location: "Gym", status: "completed", home_score: 0, away_score: 0, home_available_players: ["p1"], away_available_players: ["q1"], _deleted: false };
   const resolve = (mine: object, theirs: object) =>
     matchRowConflictHandler.resolve(
       { newDocumentState: { ...known, ...mine }, assumedMasterState: known, realMasterState: { ...known, ...theirs } } as any,
@@ -108,6 +108,16 @@ describe("matchRowConflictHandler", () => {
   });
 
   it("takes the server's row when nothing was changed here", async () => {
-    expect(await resolve({}, { home_score: 2 })).toEqual({ ...known, home_score: 2 });
+    expect(await resolve({}, { location: "Main gym" })).toEqual({ ...known, location: "Main gym" });
   });
+
+  it.each([["status", "live"], ["home_score", 1], ["away_score", 1]])(
+    "keeps this device's %s, back to the value it knew after the server took another one",
+    async (field, value) => {
+      expect(await resolve({}, { [field]: value, location: "Main gym" })).toMatchObject({
+        [field]: (known as any)[field],
+        location: "Main gym",
+      });
+    }
+  );
 });
