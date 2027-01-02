@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
 import type { PendingChanges } from "@/lib/rxdb/sync/pending-changes";
+import { toDocState } from "@/lib/rxdb/sync/replication-meta";
 import { createTestDb } from "../helpers/test-db";
 import { aScorePoint, aSet, HOME_TEAM_ID } from "../helpers/fixtures";
 
@@ -16,6 +17,10 @@ describe("pending changes", () => {
   afterEach(async () => {
     await db.remove();
   });
+
+  /** The version stored on this device, as a replication sends it. */
+  const stored = async (table: "sets" | "score_points", id: string) =>
+    toDocState((await (db[table] as any).storageInstance.findDocumentsById([id], true))[0]) as any;
 
   it("marks a row pending when it is written on this device", async () => {
     const set = aSet(MATCH);
@@ -94,20 +99,26 @@ describe("pending changes", () => {
   it("marks a removal pending", async () => {
     const point = aScorePoint(MATCH, "set-1", 1);
     await db.score_points.insert(point as any);
-    const inserted = (await db.score_points.findOne(point.id).exec())!.toJSON() as any;
-    await pending.onSent("score_points", inserted);
+    await pending.onSent("score_points", await stored("score_points", point.id));
     expect(await pending.get("score_points", point.id)).toBeNull();
     await db.score_points.findOne(point.id).remove();
     expect((await pending.get("score_points", point.id))?.status).toBe("pending");
   });
 
-  it("clears an entry only when the uploaded version is at least as new as the marked one", async () => {
+  it("clears an entry only when the uploaded version is the one stored and marked, whatever the times", async () => {
     const set = aSet(MATCH);
     await db.sets.insert(set as any);
-    const marked = (await pending.get("sets", set.id))!;
-    await pending.onSent("sets", { id: set.id, match_id: MATCH, updated_at: "2000-01-01T00:00:00.000Z" });
+    const sent = await stored("sets", set.id);
+    for (const other of [{ updated_at: "2000-01-01T00:00:00.000Z" }, { updated_at: "2999-01-01T00:00:00.000Z" }, { home_score: 9 }]) {
+      await pending.onSent("sets", { ...sent, ...other });
+      expect(await pending.get("sets", set.id), JSON.stringify(other)).not.toBeNull();
+    }
+    // Marked again, with the clock set back, by a change whose write is still on its way.
+    await pending.markPending("sets", { ...set, updated_at: "2000-01-01T00:00:00.000Z" });
+    await pending.onSent("sets", sent);
     expect(await pending.get("sets", set.id)).not.toBeNull();
-    await pending.onSent("sets", { id: set.id, match_id: MATCH, updated_at: marked.doc_updated_at });
+    await pending.markPending("sets", sent);
+    await pending.onSent("sets", sent);
     expect(await pending.get("sets", set.id)).toBeNull();
   });
 
@@ -127,84 +138,100 @@ describe("pending changes", () => {
     expect(await pending.get("sets", set.id)).toMatchObject({ status: "pending", error_code: null, never_uploaded: true });
   });
 
-  it("supersedes every unsent entry of a match and ignores later edits", async () => {
-    const set = aSet(MATCH);
-    await db.sets.insert(set as any);
-    await pending.supersedeMatch(MATCH);
-    await db.sets.findOne(set.id).update({ $set: { home_score: 3 } });
-    expect((await pending.get("sets", set.id))?.status).toBe("superseded");
+  it("makes what an older version put aside unsent work again, like any other", async () => {
+    const [first, second] = [1, 2].map((set_number) => aSet(MATCH, { set_number }));
+    for (const set of [first, second]) await db.sets.insert(set as any);
+    const doc = await pending.collection.findOne(`sets:${first.id}`).exec(true);
+    await doc.incrementalPatch({ status: "superseded", error_code: "scorer_mismatch", attempts: 3 });
+    expect(await pending.reviveSuperseded("another-match")).toBe(false);
+    expect(await pending.reviveSuperseded(MATCH)).toBe(true);
+    expect(await pending.get("sets", first.id)).toMatchObject({ status: "pending", error_code: null, attempts: 0, is_insert: true });
+    expect(await pending.reviveSuperseded(MATCH)).toBe(false);
+    expect(await pending.count({ matchId: MATCH, statuses: ["pending"] })).toBe(2);
   });
 
-  it("keeps a superseded entry superseded when a push that was in flight reports back", async () => {
-    const set = aSet(MATCH);
-    await db.sets.insert(set as any);
-    await pending.recordAttempt("sets", set);
-    await pending.supersedeMatch(MATCH);
-    expect(await pending.recordAttempt("sets", set)).toBe(1);
-    await pending.reject("sets", set, { kind: "permanent", code: "rls" }, { neverUploaded: true });
-    expect(await pending.get("sets", set.id)).toMatchObject({ status: "superseded", error_code: "scorer_mismatch", attempts: 1 });
+  it("clears the rows uploaded together, and knows the ones edited since are on the server", async () => {
+    const [sent, edited, again, other] = [1, 2, 3, 4].map((set_number) => aSet(MATCH, { set_number }));
+    for (const set of [sent, edited, again, other]) await db.sets.insert(set as any);
+    const versions = new Map<string, string>();
+    for (const { id } of [sent, edited, again]) versions.set(`sets:${id}`, (await pending.get("sets", id))!.doc_updated_at);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await db.sets.findOne(edited.id).update({ $set: { home_score: 1 } });
+    // Edited again in another tab, the clock having been set back.
+    await pending.markPending("sets", { ...again, updated_at: "2000-01-01T00:00:00.000Z" });
+    await pending.uploadedTogether(versions);
+    expect(await pending.get("sets", sent.id)).toBeNull();
+    for (const { id } of [edited, again]) expect(await pending.get("sets", id)).toMatchObject({ status: "pending", is_insert: false, never_uploaded: false });
+    expect(await pending.get("sets", other.id)).toMatchObject({ status: "pending", is_insert: true });
   });
 
-  const LATER = "2999-01-01T00:00:00.000Z";
   const ageEntry = (table: "sets", id: string, ms: number) =>
     pending.collection.findOne(`${table}:${id}`).incrementalPatch({ updated_at: new Date(Date.now() - ms).toISOString() });
-
-  it("clears pending entries marked before a point in time once their version is written", async () => {
+  /** The settle check, when the replication noted these versions as the server's. */
+  const settle = (...noted: any[]) => pending.clearSettled(db, MATCH, "sets", async () => new Map(noted.map((row) => [row.id, row])));
+  /** A set written here; what the hook marked next is still on its way, or never landed. */
+  const markedAgain = async (shift = 1000) => {
     const set = aSet(MATCH);
     await db.sets.insert(set as any);
-    await pending.clearSettled(db, MATCH, "sets", "2000-01-01T00:00:00.000Z");
+    await pending.markPending("sets", { ...set, updated_at: new Date(Date.now() + shift).toISOString() });
+    return stored("sets", set.id);
+  };
+
+  it("clears a pending entry once its version is noted as the server's, live or removed", async () => {
+    const set = aSet(MATCH);
+    await db.sets.insert(set as any);
+    const live = await stored("sets", set.id);
+    expect(await settle(live)).toBeNull();
+    expect(await pending.get("sets", set.id)).toBeNull();
+    await db.sets.findOne(set.id).remove();
+    await settle(live);
     expect(await pending.get("sets", set.id)).not.toBeNull();
-    await pending.clearSettled(db, MATCH, "sets", LATER);
+    await settle(await stored("sets", set.id));
     expect(await pending.get("sets", set.id)).toBeNull();
   });
 
-  it("keeps a recent entry whose write hasn't landed yet", async () => {
+  it.each([["never noted", false], ["noted in another version", true]])("keeps the entry of a row %s, however old it is, and asks for no other check", async (_, isNoted) => {
     const set = aSet(MATCH);
     await db.sets.insert(set as any);
-    // The hook marked a newer version; the write itself is still on its way.
-    await pending.markPending("sets", { ...set, updated_at: new Date(Date.now() + 1000).toISOString() });
-    await pending.clearSettled(db, MATCH, "sets", LATER);
-    expect(await pending.get("sets", set.id)).not.toBeNull();
+    const noted = isNoted ? [{ ...(await stored("sets", set.id)), home_score: 9 }] : [];
+    for (const age of [-3_600_000, 0, 31_000, 3_600_000]) {
+      await ageEntry("sets", set.id, age);
+      expect(await settle(...noted)).toBeNull();
+      expect(await pending.get("sets", set.id), `${age} ms old`).not.toBeNull();
+    }
   });
 
-  it("clears an entry whose write failed (older than 30 s)", async () => {
-    const set = aSet(MATCH);
-    await db.sets.insert(set as any);
-    await pending.markPending("sets", { ...set, updated_at: new Date(Date.now() + 1000).toISOString() });
-    await ageEntry("sets", set.id, 31_000);
-    await pending.clearSettled(db, MATCH, "sets", LATER);
-    expect(await pending.get("sets", set.id)).toBeNull();
+  it.each([["", 1000], [", the clock having been set back", -3000]])("keeps a recent entry whose write hasn't landed yet%s", async (_, shift) => {
+    const row = await markedAgain(shift);
+    await settle(row);
+    expect(await pending.get("sets", row.id)).not.toBeNull();
   });
 
-  it("tells when the oldest entry it kept passes the 30 s grace, and nothing once none is kept", async () => {
-    const set = aSet(MATCH);
-    await db.sets.insert(set as any);
-    expect(await pending.clearSettled(db, MATCH, "sets", LATER)).toBeNull();
-    await pending.markPending("sets", { ...set, updated_at: new Date(Date.now() + 1000).toISOString() });
-    await ageEntry("sets", set.id, 20_000);
-    const graceEndsInMs = await pending.clearSettled(db, MATCH, "sets", LATER);
+  it("tells when the entry it kept passes the 30 s grace, and clears it then", async () => {
+    const row = await markedAgain();
+    await ageEntry("sets", row.id, 20_000);
+    const graceEndsInMs = await settle(row);
     expect(graceEndsInMs).toBeGreaterThan(9_000);
     expect(graceEndsInMs).toBeLessThanOrEqual(10_000);
-    await ageEntry("sets", set.id, 31_000);
-    expect(await pending.clearSettled(db, MATCH, "sets", LATER)).toBeNull();
-    expect(await pending.get("sets", set.id)).toBeNull();
+    await ageEntry("sets", row.id, 31_000);
+    expect(await settle(row)).toBeNull();
+    expect(await pending.get("sets", row.id)).toBeNull();
   });
 
-  it("clears the entry of a removal once the removal is written", async () => {
-    const set = aSet(MATCH);
-    await db.sets.insert(set as any);
-    await db.sets.findOne(set.id).remove();
-    await pending.clearSettled(db, MATCH, "sets", LATER);
-    expect(await pending.get("sets", set.id)).toBeNull();
+  it("clears such an entry at once when the clock was set back by more than the grace: it isn't awaited for ever", async () => {
+    const row = await markedAgain();
+    await ageEntry("sets", row.id, -3_600_000);
+    expect(await settle(row)).toBeNull();
+    expect(await pending.get("sets", row.id)).toBeNull();
   });
 
   it("keeps a recent entry of a row not written at all yet, until 30 s have passed", async () => {
     const set = aSet(MATCH);
     await pending.markPending("sets", set, { insert: true });
-    await pending.clearSettled(db, MATCH, "sets", LATER);
+    await settle();
     expect(await pending.get("sets", set.id)).not.toBeNull();
     await ageEntry("sets", set.id, 31_000);
-    await pending.clearSettled(db, MATCH, "sets", LATER);
+    await settle();
     expect(await pending.get("sets", set.id)).toBeNull();
   });
 
@@ -288,21 +315,6 @@ describe("pending changes", () => {
       expect(await pending.parentStatus([refSet(set.id)])).toEqual({ kind: "rejected", ref: refSet(set.id) });
     });
 
-    it("blocks on a superseded unsent insert", async () => {
-      const set = aSet(MATCH);
-      await db.sets.insert(set as any);
-      await pending.supersedeMatch(MATCH);
-      expect(await pending.parentStatus([refSet(set.id)])).toEqual({ kind: "superseded", ref: refSet(set.id) });
-    });
-
-    it("does not block on a superseded update of an uploaded parent", async () => {
-      const set = aSet(MATCH);
-      await markEdit("sets", set.id);
-      await pending.supersedeMatch(MATCH);
-      expect((await pending.get("sets", set.id))?.status).toBe("superseded");
-      expect(await pending.parentStatus([refSet(set.id)])).toEqual({ kind: "none" });
-    });
-
     it("reports the one parent that blocks when a child has two", async () => {
       const set = aSet(MATCH);
       await markEdit("matches", MATCH);
@@ -323,7 +335,8 @@ describe("pending changes", () => {
     it("resolves true when the pending entry settles in time", async () => {
       const set = aSet(MATCH);
       await db.sets.insert(set as any);
-      setTimeout(() => void pending.onSent("sets", { ...set, updated_at: "2999-01-01T00:00:00.000Z" }), 50);
+      const sent = await stored("sets", set.id);
+      setTimeout(() => void pending.onSent("sets", sent), 50);
       expect(await pending.waitUntilSettled([{ table: "sets", docId: set.id }], 2000)).toBe(true);
     });
 

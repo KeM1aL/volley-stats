@@ -49,7 +49,7 @@ Migrations follow the compatibility policy in [11-mobile-app.md](11-mobile-app.m
 |----------|---------|
 | `delete_unstarted_match(match_id)` | Really deletes a match that never started. `SECURITY INVOKER` (the caller's RLS applies). Refuses a match that is not `upcoming` (`P0001 match_started`; `P0002` not found; `42501` not allowed), deletes the leftover `player_stats`, `score_points` and `sets` (they have no `ON DELETE CASCADE`; `events` cascade), then the match. Migration [20261021000000_match_archive.sql](supabase/migrations/20261021000000_match_archive.sql). |
 
-Scoring-device claim functions (`claim_match_scorer`, `get_match_scorer`) are described in [04-offline-sync.md](04-offline-sync.md).
+The functions of the live match sync (`claim_match_scorer`, `get_match_scorer`, `replace_match_record`) are described in [04-offline-sync.md](04-offline-sync.md).
 
 ## Relationships
 

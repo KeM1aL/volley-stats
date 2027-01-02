@@ -13,7 +13,7 @@ describe("discarding the changes the server refused", () => {
     const matchId = suite.matchId();
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(matchId);
+    await d.scoreMatch(matchId);
     const set1 = await d.startSet(matchId);
     await d.settle(matchId);
 
@@ -67,7 +67,7 @@ describe("discarding the changes the server refused", () => {
     const matchId = suite.matchId();
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(matchId);
+    await d.scoreMatch(matchId);
     const set = await d.startSet(matchId);
     const { point } = await d.recordPoint(matchId, set.id, 1);
     await d.settle(matchId);
@@ -92,7 +92,7 @@ describe("discarding the changes the server refused", () => {
     const matchId = suite.matchId();
     const d = await suite.device();
     await d.signIn();
-    await d.openMatch(matchId);
+    await d.scoreMatch(matchId);
     server.denyWrites("sets", () => true);
     const set = await d.startSet(matchId);
     await waitFor(async () => (await d.pending.get("sets", set.id))?.status === "rejected", { message: "set rejected" });
@@ -115,7 +115,7 @@ describe("discarding the changes the server refused", () => {
     const matchId = suite.matchId();
     const d = await suite.device({ syncOptions });
     await d.signIn();
-    await d.openMatch(matchId);
+    await d.scoreMatch(matchId);
     const set = await d.startSet(matchId);
     await d.settle(matchId);
     server.denyWrites("sets", () => true);
@@ -179,7 +179,7 @@ describe("discarding the changes the server refused", () => {
     expect((await d.db.sets.findOne(set.id).exec())?.home_score).toBe(7);
     expect(d.manager.isTracking(matchId)).toBe(true);
     // The lifecycle queue isn't held up: opening the match again answers.
-    expect(await d.openMatch(matchId)).toBe(true);
+    await d.scoreMatch(matchId);
     // The abandoned read answering late discards nothing. (The restarted replication may itself bring
     // the server's version of the refused row back; its entry stays.)
     server.releaseHung();

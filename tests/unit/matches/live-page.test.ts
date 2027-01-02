@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import LivePage from "@/app/matches/live/page";
+import messages from "@/messages/en";
 import { aScorePoint, aSet, FORMAT_ID, HOME_TEAM_ID, PLAYER_ID } from "../helpers/fixtures";
 import { browser, mount, shown } from "../helpers/mount";
 import type { TestDevice } from "../helpers/test-device";
@@ -13,6 +14,8 @@ const page = vi.hoisted(() => ({
   auth: { user: { id: "user-1" } },
   db: { localDb: null as unknown },
   matchApi: { isMatchArchived: async () => false },
+  toasts: [] as string[],
+  syncStatus: null as { matches: { matchId: string; otherAccount: boolean }[] } | null,
 }));
 /** A module whose components only record their props, under these names. */
 const stubbed = vi.hoisted(() => async (names: Record<string, string>) => {
@@ -30,8 +33,9 @@ vi.mock("@/contexts/auth-context", () => ({ useAuth: () => page.auth }));
 vi.mock("@/components/providers/local-database-provider", () => ({ useLocalDb: () => page.db }));
 vi.mock("@/components/providers/leave-guard-provider", () => ({ useLeaveGuard: () => {} }));
 vi.mock("@/hooks/use-match-api", () => ({ useMatchApi: () => page.matchApi }));
+vi.mock("@/hooks/use-sync-status", () => ({ useSyncStatus: () => page.syncStatus }));
 vi.mock("@/hooks/use-keep-awake", () => ({ useKeepAwake: () => {} }));
-vi.mock("@/hooks/use-toast", () => ({ toast: () => {} }));
+vi.mock("@/hooks/use-toast", () => ({ toast: (props: { title: string }) => page.toasts.push(props.title) }));
 // The page waits up to 5 seconds for a silent server: less here.
 vi.mock("@/lib/utils/settle-within", async (importOriginal) => {
   const { settleWithin } = await importOriginal<typeof import("@/lib/utils/settle-within")>();
@@ -56,6 +60,9 @@ vi.mock("@/components/matches/stats/mvp-analysis", () => stubbed({ MVPAnalysis: 
 vi.mock("@/components/sync/sync-badge", () => stubbed({ SyncBadge: "syncBadge" }));
 vi.mock("@/components/sync/scorer-claim-dialog", () => stubbed({ ScorerClaimDialog: "claimDialog" }));
 vi.mock("@/components/sync/taken-over-banner", () => stubbed({ TakenOverBanner: "banner" }));
+vi.mock("@/components/sync/two-scores-banner", () => stubbed({ TwoScoresBanner: "twoScores" }));
+vi.mock("@/components/sync/score-choice-dialog", () => stubbed({ ScoreChoiceDialog: "choice" }));
+vi.mock("@/components/sync/unfinished-notice", () => stubbed({ UnfinishedNotice: "unfinished" }));
 vi.mock("@/components/loading-page", () => stubbed({ LoadingPage: "loading" }));
 vi.mock("@/components/ui/sheet", () => stubbed({ Sheet: "sheet", SheetContent: "sheetContent" }));
 vi.mock("@/components/ui/tooltip", async () => {
@@ -75,6 +82,8 @@ describe("the live page and an interrupted match", () => {
   beforeEach(async () => {
     Object.assign(browser, { innerWidth: 390, innerHeight: 844 });
     browser.navigator.onLine = true;
+    page.toasts.length = 0;
+    page.syncStatus = null;
     suite.server().seed("match_formats", {
       id: FORMAT_ID,
       format: "6x6",
@@ -104,7 +113,7 @@ describe("the live page and an interrupted match", () => {
   const trackerScore = () => shown.get("tracker")!.score;
   const scoredElsewhere = { deviceId: "device-b", name: "Sam" };
 
-  async function open(screen: "interrupted" | "tracker" | "syncBadge") {
+  async function open(screen: "interrupted" | "tracker" | "syncBadge" | "choice") {
     mounted = await mount(createElement(LivePage));
     await appears(screen);
   }
@@ -265,13 +274,189 @@ describe("the live page and an interrupted match", () => {
     shown.get("interrupted")!.onResume();
     await waitFor(() => suite.server().hungCount === 1);
     await device.manager.checkClaims(); // back to the foreground
-    await waitFor(() => shown.get("interrupted")!.blocked && !shown.get("interrupted")!.resuming, { message: "the end of the wait" });
-    expect((await localMatch()).status).toBe("completed");
-
+    await appears("banner");
     suite.server().releaseHung();
-    await device.manager.takeBackMatch(suite.matchId());
+    await holdsFor(async () => serverMatch().status === "completed", 600, "the match left as it is");
+    expect(serverMatch()).toMatchObject({ status: "completed", home_score: 2, scorer_device_id: "device-b" });
+    expect(await localMatch()).toMatchObject({ status: "completed", home_score: 2 });
+    expect(shown.has("interrupted")).toBe(false);
+  });
+
+  it.each([
+    ["still closed there, resumes it from that device's score", "completed", "live"],
+    ["finished there, leaves it finished", "won", "completed"],
+  ])("taking scoring over from the prompt, %s", async (_what, there, status) => {
+    await twoNil("completed");
+    await open("interrupted");
+    suite.server().setScorer(suite.matchId(), scoredElsewhere);
+    suite.server().seed("score_points", aScorePoint(suite.matchId(), setId, 3, { home_score: 3 }));
+    suite.server().editAsWebsite("sets", setId, { home_score: 3 });
+    if (there === "won") suite.server().editAsWebsite("matches", suite.matchId(), { home_score: 2 });
+    shown.get("interrupted")!.onResume();
+    await asked();
+    expect(shown.get("claimDialog")!.prompt).toMatchObject({ kind: "taken", holder: { name: "Sam" } });
+    shown.get("claimDialog")!.onConfirm();
+    if (there === "won") await waitFor(() => !shown.has("interrupted") && shown.has("result"), { message: "the final score" });
+    else {
+      await appears("tracker");
+      expect(trackerScore()).toEqual({ home: 3, away: 0 });
+    }
     await device.settle(suite.matchId());
-    expect(serverMatch()).toMatchObject({ status: "completed", home_score: 2 });
+    expect(serverMatch()).toMatchObject({ status, scorer_device_id: "device-a" });
+  });
+
+  it("held here, then taken by another device unnoticed: Resume leaves the match to it, and asks nothing", async () => {
+    await twoNil("completed");
+    await device.manager.claimMatch(suite.matchId());
+    await open("interrupted");
+    suite.server().setScorer(suite.matchId(), scoredElsewhere);
+    suite.server().editAsWebsite("matches", suite.matchId(), { status: "live" });
+    shown.get("interrupted")!.onResume();
+    await appears("banner");
+    expect((await device.manager.tracked.entry(suite.matchId()))?.claim).toBe("lost");
+    expect(shown.has("choice")).toBe(false);
+    expect(shown.get("claimDialog")!.prompt).toBeNull();
+    expect(await device.pending.count({ matchId: suite.matchId() })).toBe(0);
+  });
+
+  it("taking scoring over when a match in progress is opened never reopens one closed meanwhile", async () => {
+    await twoNil("live");
+    suite.server().setScorer(suite.matchId(), scoredElsewhere);
+    await open("syncBadge");
+    await asked();
+    suite.server().editAsWebsite("matches", suite.matchId(), { status: "completed" });
+    shown.get("claimDialog")!.onConfirm();
+    await appears("interrupted");
+    await device.settle(suite.matchId());
+    await staysInterrupted();
+  });
+
+  /** This device scored without network while the other one recorded a set: a person has to choose. */
+  async function twoScores() {
+    await device.manager.claimMatch(suite.matchId());
+    device.goOffline();
+    await device.db.score_points.insert(aScorePoint(suite.matchId(), setId, 3, { home_score: 3 }) as never);
+    await device.db.sets.findOne(setId).update({ $set: { home_score: 3 } });
+    suite.server().setScorer(suite.matchId(), scoredElsewhere);
+    suite.server().seed("sets", aSet(suite.matchId(), { set_number: 2, home_score: 1 }));
+  }
+  const claim = async () => (await device.manager.tracked.entry(suite.matchId()))?.claim;
+
+  it("while two scores wait for a choice, closes and resumes here only, without asking the server", async () => {
+    await twoNil("live");
+    await twoScores();
+    device.goOnline();
+    await waitFor(async () => (await claim()) === "two-scores");
+    await open("choice");
+    shown.get("choice")!.onLater();
+    await appears("tracker");
+    expect(shown.has("twoScores")).toBe(true);
+
+    sidebars()[0].onCloseMatch();
+    await shown.get("closeDialog")!.onConfirm();
+    await appears("interrupted");
+    expect(shown.has("twoScores")).toBe(true);
+    leave(); // nothing to undo any more
+    shown.clear();
+    await open("choice");
+    shown.get("choice")!.onLater();
+    await waitFor(() => shown.has("interrupted") && !shown.has("choice"));
+    suite.server().log.length = 0;
+    shown.get("interrupted")!.onResume();
+    await appears("tracker");
+    expect(suite.server().log).toEqual([]);
+    expect((await localMatch()).status).toBe("live");
+    expect(await claim()).toBe("two-scores");
+  });
+
+  it("Resume finds out that two devices scored: the choice comes first, and the match stays closed meanwhile", async () => {
+    await twoNil("completed");
+    await twoScores();
+    await open("interrupted");
+    device.online = true; // the app hasn't noticed yet
+    shown.get("interrupted")!.onResume();
+    await appears("choice");
+    await holdsFor(async () => (await localMatch()).status === "completed", 600, "the match to stay closed");
+    expect(page.toasts).not.toContain(messages.sync.claim.notRecorded);
+  });
+
+  it("a person who may not score the match any more is told so, and it stays closed", async () => {
+    await twoNil("completed");
+    await device.manager.claimMatch(suite.matchId());
+    await open("interrupted");
+    suite.server().failNextOn(CLAIM, "forbidden");
+    shown.get("interrupted")!.onResume();
+    await asked();
+    expect(shown.get("claimDialog")!.prompt).toEqual({ kind: "forbidden" });
+    await staysInterrupted();
+  });
+
+  it("a takeover that can't reach the server asks again, and says nothing else", async () => {
+    await twoNil("completed");
+    suite.server().setScorer(suite.matchId(), scoredElsewhere);
+    await open("interrupted");
+    shown.get("interrupted")!.onResume();
+    await asked();
+    device.online = false;
+    shown.get("claimDialog")!.onConfirm();
+    await waitFor(() => shown.get("claimDialog")!.prompt?.kind === "offline", { message: "the offline prompt" });
+    expect(page.toasts).not.toContain(messages.sync.claim.notRecorded);
+    await staysInterrupted();
+  });
+
+  it.each([
+    ["resumed because scoring was here", true],
+    ["resumed after choosing to score here", false],
+  ])("a late yes from the server to a match %s changes nothing: what was scored since can be undone", async (_what, held) => {
+    await twoNil("completed");
+    if (held) await device.manager.claimMatch(suite.matchId());
+    await open("interrupted");
+    suite.server().hang(CLAIM);
+    shown.get("interrupted")!.onResume();
+    if (!held) {
+      await asked();
+      expect(page.toasts).not.toContain(messages.sync.claim.notRecorded);
+      shown.get("claimDialog")!.onConfirm();
+    }
+    await appears("tracker");
+    await scorePoint();
+    await waitFor(() => !!shown.get("tracker")!.onUndo);
+    suite.server().releaseHung();
+    await holdsFor(() => !!shown.get("tracker")!.onUndo, 600, "the undo to stay");
+    expect(trackerScore()).toEqual({ home: 3, away: 0 });
+  });
+
+  it("closing from a screen that is behind is refused, and the screen brought up to date", async () => {
+    await twoNil("live");
+    await open("tracker");
+    // Another tab of this device scored.
+    await device.db.score_points.insert(aScorePoint(suite.matchId(), setId, 3, { home_score: 3 }) as never);
+    await device.db.sets.findOne(setId).update({ $set: { home_score: 3 } });
+    sidebars()[0].onCloseMatch();
+    await shown.get("closeDialog")!.onConfirm();
+    await waitFor(() => trackerScore().home === 3, { message: "the score of the other tab" });
+    expect((await localMatch()).status).toBe("live");
+    expect(page.toasts).toContain(messages.sync.claim.screenReloaded);
+  });
+
+  it("closed, then undone: in progress again, with its score", async () => {
+    await twoNil("live");
+    await open("tracker");
+    sidebars()[0].onCloseMatch();
+    await shown.get("closeDialog")!.onConfirm();
+    await appears("interrupted");
+    shown.get("interrupted")!.onUndo();
+    await appears("tracker");
+    expect(trackerScore()).toEqual({ home: 2, away: 0 });
+    await device.settle(suite.matchId());
+    expect(serverMatch().status).toBe("live");
+  });
+
+  it("offers neither to undo nor to resume while another account's score waits here", async () => {
+    await twoNil("completed");
+    page.syncStatus = { matches: [{ matchId: suite.matchId(), otherAccount: true }] };
+    await open("interrupted");
+    expect(shown.get("interrupted")!.blocked).toBe(true);
   });
 
   it("scoring the server just gave: resumes from what the server has", async () => {

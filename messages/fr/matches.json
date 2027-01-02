@@ -234,7 +234,6 @@
     "syncWarningDesc": "Certaines données ne sont peut-être pas complètement synchronisées. Continuer quand même ?",
     "failedLoadMatchData": "Échec du chargement des données du match",
     "failedCompleteSetSetup": "Échec de la configuration du set",
-    "databaseNotAvailable": "Base de données non disponible",
     "cannotRecordSubstitution": "Impossible d'enregistrer un changement sans un set actif",
     "substitutionHandlerNotAvailable": "Gestionnaire de changement non disponible",
     "failedRecordSubstitution": "Échec de l'enregistrement du changement",

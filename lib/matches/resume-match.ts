@@ -1,28 +1,21 @@
-import type { MatchState } from "@/lib/commands/command";
-import type { MatchFormat } from "@/lib/types";
+import type { RecordWrite } from "@/lib/commands/command";
 import type { LocalDatabase } from "@/lib/rxdb/collections";
+import type { MatchFormat } from "@/lib/types";
 import { isInterruptedMatch } from "./interrupted";
-import { readMatchAndSets, readMatchState } from "./local-match-state";
+import { readMatchState } from "./live-score-state";
 
 /**
- * Puts an interrupted match back in progress; its sets, points and scores are not touched. Returns the match as this
- * device has it now, which may be further than what the screen shows: another device may have resumed it since it was
- * opened. One that is not interrupted any more is returned as it is, without writing anything. Null, and nothing
- * written, when `mayWrite`, asked last, says no (the person left, or scoring was lost meanwhile), or when the match isn't on this device.
+ * Puts an interrupted match back in progress; its sets, points and scores are not touched. Decided on the match as this
+ * device has it now, which may be further than what the screen shows: one that is not interrupted any more is left as it
+ * is. `record` refuses when this device may not score the match.
  * Not a command: undoing the first action after a resume must not close the match again.
  */
-export async function resumeInterruptedMatch(
-  db: LocalDatabase,
-  matchId: string,
-  mayWrite: () => boolean | Promise<boolean> = () => true
-): Promise<MatchState | null> {
-  const { match, sets } = await readMatchAndSets(db, matchId);
-  const format = match && (await db.match_formats.findOne(match.match_format_id).exec());
-  if (!format) return null;
-  match.match_formats = format.toMutableJSON() as MatchFormat;
-  const state = await readMatchState(db, match, sets);
-  if (!(await mayWrite())) return null;
-  if (!isInterruptedMatch(match)) return state;
-  await (await db.matches.findOne(matchId).exec(true)).incrementalPatch({ status: "live" });
-  return { ...state, match: { ...match, status: "live" } };
+export async function resumeInterruptedMatch(db: LocalDatabase, matchId: string, record: RecordWrite): Promise<void> {
+  const stored = await readMatchState(db, matchId);
+  const format = stored && (await db.match_formats.findOne(stored.match.match_format_id).exec());
+  if (!format) throw new Error("the match or its format isn't on this device");
+  if (!isInterruptedMatch({ ...stored.match, match_formats: format.toMutableJSON() as MatchFormat })) return;
+  await record(stored, async () => {
+    await (await db.matches.findOne(matchId).exec(true)).incrementalPatch({ status: "live" });
+  });
 }

@@ -131,6 +131,31 @@ describe("fake supabase server", () => {
     expect(server.row("sets", first.id)!.home_score).toBe(3);
   });
 
+  it("writes several rows atomically: one refused row, or one missing parent, writes none", async () => {
+    const { server, client, matchId } = setup();
+    const sets = [1, 2].map((set_number) => aSet(matchId, { set_number }));
+    server.denyWrites("sets", (row) => row.set_number === 2);
+    expect((await client.from("sets").insert(sets)).error?.code).toBe("42501");
+    server.allowWrites("sets");
+    expect((await client.from("sets").insert([sets[0], { ...sets[1], match_id: MISSING_TEAM }])).error?.code).toBe("23503");
+    expect(server.rows("sets")).toEqual([]);
+    expect((await client.from("sets").insert(sets).select("id")).data).toHaveLength(2);
+    const rows = server.rows("sets");
+    expect(rows[0]._modified, "one moment for all of them").toBe(rows[1]._modified);
+    expect((await client.from("sets").insert([aSet(matchId, { set_number: 3 }), sets[0]])).error?.code).toBe("23505");
+    expect(server.rows("sets")).toHaveLength(2);
+  });
+
+  it("ignoreWrites leaves a row as it is without an error, and answers without it", async () => {
+    const { server, client, matchId } = setup();
+    const sets = [1, 2].map((set_number) => aSet(matchId, { set_number }));
+    server.ignoreWrites("sets", (row) => row.set_number === 2);
+    const response = await client.from("sets").insert(sets).select("id");
+    expect(response.error).toBeNull();
+    expect((response.data as { id: string }[]).map((row) => row.id)).toEqual([sets[0].id]);
+    expect(server.rows("sets")).toHaveLength(1);
+  });
+
   describe("loseNextResponse", () => {
     it("loses one response by default and `count` when given", async () => {
       const { server, client, matchId } = setup();

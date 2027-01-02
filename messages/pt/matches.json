@@ -234,7 +234,6 @@
     "syncWarningDesc": "Alguns dados podem não estar totalmente sincronizados. Continuar mesmo assim?",
     "failedLoadMatchData": "Falha ao carregar dados da partida",
     "failedCompleteSetSetup": "Falha ao completar configuração do jogo",
-    "databaseNotAvailable": "Banco de dados não disponível",
     "cannotRecordSubstitution": "Não é possível registrar substituição sem um jogo ativo",
     "substitutionHandlerNotAvailable": "Manipulador de substituição não disponível",
     "failedRecordSubstitution": "Falha ao registrar substituição",

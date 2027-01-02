@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pickSchemaFields } from "@/lib/rxdb/sync/helper";
 import { TrackedMatches } from "@/lib/rxdb/sync/tracked-matches";
 import { USER_ID, aScorePoint, aSet, seedServerMatch } from "../helpers/fixtures";
@@ -55,6 +55,23 @@ describe("SyncManager upgrade", () => {
     expect(await d.pending.count({ matchId: suite.matchId() })).toBe(0);
   });
 
+  it("upgrade: a match another device scores goes quiet once the server refused its old rows for good", async () => {
+    const d = await suite.device();
+    const { point } = await leaveRescuableMatch(d, suite.matchId());
+    suite.server().denyWrites("score_points", () => true);
+    await d.signIn();
+    await waitFor(async () => (await d.pending.get("score_points", point.id))?.status === "rejected", { message: "point refused" });
+    await d.settle(suite.matchId());
+    suite.server().setScorer(suite.matchId(), { deviceId: "device-b", name: "Sam" });
+
+    await d.restart();
+    await d.signIn();
+    await d.settle(suite.matchId());
+    const asked = suite.server().log.length;
+    await holdsFor(() => suite.server().log.length === asked, 300, "the server is not asked again");
+    expect(await d.manager.tracked.entry(suite.matchId())).toMatchObject({ claim: null });
+  });
+
   it("upgrade: does not re-create a match deleted on the server", async () => {
     const d = await suite.device();
     const deletedMatchId = "20000000-0000-4000-8000-0000000000dd";
@@ -80,6 +97,50 @@ describe("SyncManager upgrade", () => {
     await d.signIn();
     expect(await d.manager.tracked.entry(suite.matchId())).not.toBeNull();
     expect(await d.db.getLocal("sync-upgrade")).not.toBeNull();
+  });
+
+  describe("a match opened offline before the upgrade could run", () => {
+    beforeEach(() => void vi.spyOn(console, "debug").mockImplementation(() => undefined));
+    afterEach(() => vi.restoreAllMocks());
+
+    async function openedOffline(online: () => void) {
+      const d = await suite.device();
+      const { set, point } = await leaveRescuableMatch(d, suite.matchId());
+      const sent = aScorePoint(suite.matchId(), set.id, 2, { updated_at: new Date(Date.now() - 1000).toISOString() });
+      await d.db.score_points.insert(sent as any);
+      suite.server().seed("score_points", { ...sent });
+      await d.db.score_points.findOne(sent.id).remove(); // undone, without network
+      await d.pending.collection.find().remove();
+      online();
+      d.goOffline();
+      await d.signIn();
+      await d.manager.syncMatch(suite.matchId(), 20);
+      await d.manager.claimMatchOffline(suite.matchId());
+      d.goOnline();
+      return { d, point, sent };
+    }
+
+    it("its rows wait for a person when another device scored it too", async () => {
+      const theirs: string[] = [];
+      const { d, point } = await openedOffline(() => {
+        const [set] = suite.server().rows("sets", () => true);
+        const other = aScorePoint(suite.matchId(), set.id, 1);
+        suite.server().seed("score_points", other);
+        theirs.push(other.id);
+      });
+      await waitFor(async () => (await d.manager.tracked.entry(suite.matchId()))?.claim === "two-scores", { message: "a choice" });
+      expect(suite.server().row("score_points", point.id)).toBeUndefined();
+      expect(await d.db.score_points.findOne(theirs[0]).exec()).toBeNull();
+    });
+
+    it("its rows go when this device is alone, a point undone by the older version included", async () => {
+      const { d, point, sent } = await openedOffline(() => undefined);
+      await d.settle(suite.matchId());
+      expect((await d.manager.tracked.entry(suite.matchId()))?.claim).toBe("held");
+      expect(suite.server().row("score_points", point.id)).toMatchObject({ _deleted: false });
+      expect(suite.server().row("score_points", sent.id)).toMatchObject({ _deleted: true });
+      expect(await d.manager.setAside.list()).toEqual([]);
+    });
   });
 
   it("upgrade: shows the rescued rows as unsent until the server confirms them", async () => {
@@ -134,9 +195,9 @@ describe("SyncManager upgrade", () => {
     const tracked = new TrackedMatches(d.db);
     const longAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
     const otherMatchId = seedServerMatch(suite.server());
+    await d.db.sets.insert(aSet(otherMatchId) as any); // unsent: this match must stay tracked
     await tracked.track(suite.matchId(), USER_ID, longAgo);
     await tracked.track(otherMatchId, USER_ID, longAgo);
-    await d.db.sets.insert(aSet(otherMatchId) as any); // unsent: this match must stay tracked
     d.goOffline();
     await d.signIn();
     expect(await tracked.entry(suite.matchId())).toBeNull();

@@ -20,6 +20,12 @@ export interface MatchState {
 }
 
 /**
+ * Runs a write computed from the state on screen, or refuses it: SyncManager.record, which checks that this device may
+ * score the match and that the screen isn't behind what the device stores.
+ */
+export type RecordWrite = <T>(displayed: MatchState, write: () => Promise<T>) => Promise<T>;
+
+/**
  * The actions of this page session that can be undone. A command restores the whole match state from
  * before it, so the history only applies to the state its last operation returned: once the screen shows
  * another one (match loaded again, scoring taken over or taken back from another device), undoing an
@@ -32,12 +38,12 @@ export class CommandHistory {
   private lastState: MatchState | null = null;
   private busy = false;
 
-  async executeCommand(command: Command, displayed: MatchState): Promise<MatchState> {
+  async executeCommand(command: Command, displayed: MatchState, record: RecordWrite): Promise<MatchState> {
     if (displayed !== this.lastState) this.clear();
 
     this.busy = true;
     try {
-      const state = await command.execute();
+      const state = await record(displayed, () => command.execute());
       this.undoStack.push(command);
       this.redoStack = []; // Clear redo stack after new command
       this.lastState = state;
@@ -55,14 +61,14 @@ export class CommandHistory {
     }
   }
 
-  async undo(displayed: MatchState): Promise<MatchState> {
+  async undo(displayed: MatchState, record: RecordWrite): Promise<MatchState> {
     const command = this.canUndo(displayed) ? this.undoStack.pop() : undefined;
     // Error identifier maps to translation key: errors.commands.noUndo
     if (!command) throw new Error("noUndo");
 
     this.busy = true;
     try {
-      const state = await command.undo();
+      const state = await record(displayed, () => command.undo());
       this.redoStack.push(command);
       this.lastState = state;
       return state;
@@ -75,14 +81,14 @@ export class CommandHistory {
     }
   }
 
-  async redo(displayed: MatchState): Promise<MatchState> {
+  async redo(displayed: MatchState, record: RecordWrite): Promise<MatchState> {
     const command = this.canRedo(displayed) ? this.redoStack.pop() : undefined;
     // Error identifier maps to translation key: errors.commands.noRedo
     if (!command) throw new Error("noRedo");
 
     this.busy = true;
     try {
-      const state = await command.execute();
+      const state = await record(displayed, () => command.execute());
 
       this.undoStack.push(command);
       this.lastState = state;

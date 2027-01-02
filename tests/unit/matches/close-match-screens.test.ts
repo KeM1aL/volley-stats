@@ -105,7 +105,7 @@ describe("the confirmation before closing a match", () => {
 
 describe("the end screen of an interrupted match", () => {
   const panel = (props: Partial<Parameters<typeof InterruptedMatchPanel>[0]>) =>
-    renderHtml(createElement(InterruptedMatchPanel, { blocked: null, onResume: () => {}, resuming: false, ...props }));
+    renderHtml(createElement(InterruptedMatchPanel, { blocked: false, onResume: () => {}, resuming: false, ...props }));
 
   it("offers to undo right after closing, to resume later, never both", () => {
     const undoable = panel({ onUndo: () => {} });
@@ -119,8 +119,8 @@ describe("the end screen of an interrupted match", () => {
   });
 
   it("offers neither while scoring is blocked", () => {
-    const html = panel({ blocked: "Taken over", onUndo: () => {} });
-    expect(html).toContain("Taken over");
+    const html = panel({ blocked: true, onUndo: () => {} });
+    expect(html).toContain(">Interrupted<");
     expect(html).not.toMatch(/undo-btn|resume-match/);
   });
 
@@ -136,7 +136,7 @@ describe("the end screen of an interrupted match", () => {
   ])("%s", async (_what, onUndo, focused) => {
     browser.document.activeElement = null;
     const { unmount } = await mount(
-      createElement(InterruptedMatchPanel, { blocked: null, onResume: () => {}, resuming: false, onUndo })
+      createElement(InterruptedMatchPanel, { blocked: false, onResume: () => {}, resuming: false, onUndo })
     );
     await sleep(20);
     expect(!!browser.document.activeElement).toBe(focused);

@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useRef, useState, useCallback, useMemo } from "react";
+import { filter } from "rxjs";
 import { notFound, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useLocalDb } from "@/components/providers/local-database-provider";
@@ -8,7 +9,6 @@ import { LiveMatchHeader } from "@/components/matches/live/live-match-header";
 import { ScoreBoard } from "@/components/matches/live/score-board";
 import { StatTracker } from "@/components/matches/live/stat-tracker";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card } from "@/components/ui/card";
 import {
   Tooltip,
@@ -36,7 +36,7 @@ import type {
 import { toast } from "@/hooks/use-toast";
 import { SetSetup } from "@/components/sets/set-setup";
 import { useCommandHistory } from "@/hooks/use-command-history";
-import { MatchState } from "@/lib/commands/command";
+import type { MatchState, RecordWrite } from "@/lib/commands/command";
 import {
   CloseMatchCommand,
   PlayerStatCommand,
@@ -44,7 +44,9 @@ import {
   SetSetupCommand,
   SubstitutionCommand,
 } from "@/lib/commands/match-commands";
+import { useAskIfReplaced } from "@/hooks/use-ask-if-replaced";
 import { useOnlineStatus } from "@/hooks/use-online-status";
+import { useSyncStatus } from "@/hooks/use-sync-status";
 import { useSetLineup } from "@/hooks/use-set-lineup";
 import { useMatchApi } from "@/hooks/use-match-api";
 import { useAuth } from "@/contexts/auth-context";
@@ -57,29 +59,33 @@ import { useLandscape } from "@/hooks/use-landscape";
 import { set } from "lodash";
 import { SyncBadge } from "@/components/sync/sync-badge";
 import { ScorerClaimDialog } from "@/components/sync/scorer-claim-dialog";
+import { ScoreChoiceDialog } from "@/components/sync/score-choice-dialog";
 import { TakenOverBanner } from "@/components/sync/taken-over-banner";
+import { TwoScoresBanner } from "@/components/sync/two-scores-banner";
+import { OtherAccountNotice } from "@/components/sync/other-account-notice";
+import type { Chosen } from "@/components/sync/score-choice";
+import { UnfinishedNotice } from "@/components/sync/unfinished-notice";
+import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { CloseMatchDialog } from "@/components/matches/live/close-match-dialog";
 import { InterruptedMatchPanel } from "@/components/matches/live/interrupted-match-panel";
-import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
 import { isInterruptedMatch } from "@/lib/matches/interrupted";
-import { readAvailablePlayers, readMatchAndSets, readMatchState } from "@/lib/matches/local-match-state";
 import { resumeInterruptedMatch } from "@/lib/matches/resume-match";
+import { readMatchState } from "@/lib/matches/live-score-state";
 import { withLatePlayer } from "@/lib/matches/late-players";
 import { homeAndAwayTeams } from "@/lib/matches/match-teams";
 import { clearLastLiveMatch, saveLastLiveMatch } from "@/lib/matches/last-live-match";
 import { useBeforeUnloadWhenUnsent, useMatchUnsentCount } from "@/hooks/use-unsent-guard";
 import { useLeaveGuard } from "@/components/providers/leave-guard-provider";
-import { isClaimForbidden, type ClaimResult, type ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
+import { WriteRefusedError } from "@/lib/rxdb/sync/errors";
+import { isClaimForbidden } from "@/lib/rxdb/sync/scorer-claim";
 import {
-  claimBecameHeld,
-  claimFollowUp,
   offlineConfirmFollowUp,
-  promptAfterLateClaim,
+  promptAfterClaim,
   type ClaimAnswer,
   type ClaimPrompt,
 } from "@/lib/rxdb/sync/claim-flow";
 import type { SyncManager } from "@/lib/rxdb/sync/manager";
-import type { ClaimState } from "@/lib/rxdb/sync/tracked-matches";
+import type { ClaimState, TrackedMatch } from "@/lib/rxdb/sync/tracked-matches";
 import { useRouteId } from "@/hooks/use-route-id";
 import { routes } from "@/lib/routes";
 import { LiveLoadError, liveLoadFailureReason, missingMatchReason, referenceDataWaitMs } from "@/lib/matches/live-load-failure";
@@ -107,13 +113,6 @@ const initialMatchState: MatchState = {
   events: [],
   score: { home: 0, away: 0 },
 };
-
-/**
- * What came of asking for scoring on this device: `ours` (already held, or kept offline), `acquired` (the server just
- * gave it: the match may have changed meanwhile), `prompted` (the person must answer first), `lost` (another device
- * took it over).
- */
-type ClaimOutcome = "ours" | "acquired" | "prompted" | "lost";
 
 /** Asks the server for scoring on this device. Never takes it from another device. */
 async function askToScore(syncManager: SyncManager, matchId: string): Promise<ClaimAnswer> {
@@ -154,22 +153,32 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     matchState.match?.match_formats?.format
   );
 
+  const userId = useAuth().user?.id;
   // Scoring device (spec section 7): a prompt blocks scoring until answered; a lost claim makes the page read-only.
   const [claimPrompt, setClaimPrompt] = useState<ClaimPrompt | null>(null);
   const [claimBusy, setClaimBusy] = useState(false);
-  const [lostClaim, setLostClaim] = useState<{ holder: ScorerInfo | null } | null>(null);
-  // True from a forced claim until the match was pulled again: the claim is held but the screen is stale.
-  const [refreshing, setRefreshing] = useState(false);
-  // The claim is held but the match couldn't be pulled again: the screen may be stale, so scoring stays
-  // blocked (with a retry) until a refresh succeeds.
+  const [tracked, setTracked] = useState<TrackedMatch | null>(null);
+  const lost = tracked?.claim === "lost";
+  // Scored here and on another device: this one goes on recording, and nothing is sent until a person chooses.
+  const twoScores = tracked?.claim === "two-scores" && tracked.userId === userId;
+  const [choosing, setChoosing] = useState(false);
+  // By itself once, each time the match gets there or is opened there; then from the banner.
+  const [wasTwoScores, setWasTwoScores] = useState(false);
+  if (twoScores !== wasTwoScores && tracked?.claim !== "settling") {
+    setWasTwoScores(twoScores);
+    setChoosing(twoScores);
+  }
+  // Asked and read here once: the banner is on the page twice (desktop and mobile panels).
+  const replaced = !!tracked?.replaced;
+  useAskIfReplaced(matchId, lost && !replaced);
+  // The match on this device is being replaced by the server's record.
+  const settling = tracked?.claim === "settling";
+  // The last try to finish that failed.
   const [refreshFailed, setRefreshFailed] = useState(false);
-  const scoringBlocked = !!lostClaim || !!claimPrompt || refreshing || refreshFailed;
+  // Something of the match was recorded with another account and isn't sent, or chosen: that account settles it.
+  const otherAccount = !!useSyncStatus()?.matches.some((match) => match.matchId === matchId && match.otherAccount);
+  const scoringBlocked = otherAccount || lost || settling || !!claimPrompt || claimBusy;
   const undoAvailable = !scoringBlocked && history.canUndo(matchState);
-  // True while this page runs its own claim flow (forced claim, take-back): the background detection
-  // of a completed take-back leaves those alone. `refreshRunning` allows one refresh at a time.
-  const ownClaimFlow = useRef(false);
-  const refreshRunning = useRef(false);
-  const previousClaim = useRef<ClaimState | null | undefined>(undefined);
   const unsentCount = useMatchUnsentCount(matchId);
   useBeforeUnloadWhenUnsent(unsentCount > 0);
   // In-app navigation asks first while a match in progress is on screen (finished matches leave freely).
@@ -177,7 +186,6 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   useLeaveGuard({ active: guardActive, unsentCount });
   useKeepAwake(!!matchState.match && matchState.match.status !== "completed");
   // The home page and the offline screens offer the match again while it is in progress.
-  const userId = useAuth().user?.id;
   const matchStatus = matchState.match?.status;
   useEffect(() => {
     if (!userId || !matchStatus) return;
@@ -205,42 +213,46 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const nativeApp = useNativeApp();
 
   /**
-   * `isCurrent`: whether the load (or the resume) that asked is still the page's latest; a late answer to another
-   * one is dropped. `onLateAnswer` is told of a late answer that wasn't.
+   * Asks for scoring, waiting `budgetMs` at most: the match on this device is then up to date, or the person is asked.
+   * `isCurrent`: whether the load (or the resume) that asked is still the page's latest; a late answer to another one is
+   * dropped. `onScoring`: called once this device may score and the person has nothing to answer.
    */
-  const ensureScorerClaim = useCallback(async (
-    budgetMs: number,
-    isCurrent: () => boolean,
-    onLateAnswer?: (answer: ClaimAnswer) => void
-  ): Promise<ClaimOutcome> => {
-    if (!db) return "lost";
-    const { tracked } = db.syncManager;
-    const claim = (await tracked.entry(matchId))?.claim;
-    if (claim === "lost") return "lost"; // read-only, see the effect below
+  const ensureScorerClaim = useCallback(async (budgetMs: number, isCurrent: () => boolean, onScoring?: () => Promise<void>) => {
+    if (!db) return;
+    const currentClaim = () => db.syncManager.claimOf(matchId, SERVER_CHECK_BUDGET_MS);
+    // Not with two scores: the choice comes first.
+    const goOn = async (claim: ClaimState | null) => {
+      if (claim === "held" || claim === "pending-force") await onScoring?.();
+    };
+    let askedOffline = false;
     if (navigator.onLine) {
       const asking = askToScore(db.syncManager, matchId);
       const answer = await settleWithin(asking, budgetMs);
       if (answer === "timeout") {
         asking
           .then(async (lateAnswer) => {
-            const now = (await tracked.entry(matchId))?.claim;
+            const claim = await currentClaim();
             if (!isCurrent()) return;
-            setClaimPrompt((prompt) => promptAfterLateClaim(lateAnswer, prompt, { asked: claim, now }));
-            onLateAnswer?.(lateAnswer);
+            setClaimPrompt((prompt) => promptAfterClaim(lateAnswer, prompt, claim));
+            // Without the question on screen, it went on already.
+            if (askedOffline && lateAnswer.kind === "claimed") await goOn(claim);
           })
           .catch((error) => console.warn("Reading the claim after a late answer failed:", error));
       } else if (answer.kind !== "unreachable") {
-        if (answer.kind === "claimed") return claim === "held" ? "ours" : "acquired";
-        setClaimPrompt(answer);
-        return "prompted";
+        const claim = await currentClaim();
+        setClaimPrompt((prompt) => promptAfterClaim(answer, prompt, claim));
+        if (answer.kind === "claimed") await goOn(claim);
+        return;
       }
     }
-    if (claim === "held" || claim === "pending-force") return "ours";
-    setClaimPrompt({ kind: "offline" });
-    return "prompted";
+    const claim = await currentClaim();
+    askedOffline = claim === null;
+    if (askedOffline) setClaimPrompt({ kind: "offline" });
+    if (claim === "settling") setRefreshFailed(true);
+    await goOn(claim);
   }, [db, matchId]);
 
-  // Counts the loads: only the latest one, on a page still open, may act on a late answer.
+  // Counts the loads, and the resumes given up: only the latest one, on a page still open, may act on a late answer.
   const latestLoad = useRef(0);
   useEffect(
     () => () => {
@@ -249,23 +261,62 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     []
   );
 
-  const showPlayers = useCallback((players: TeamMember[]) => {
-    setTeamPlayers(players);
-    setTeamPlayerById(new Map(players.map((player) => [player.id, player])));
-  }, []);
+  const teamId = searchParams.get("team");
 
   /**
-   * Loads the match from the local database (after syncing it). Returns whether it worked.
-   * On failure the page is left for the match list with a toast that says why, unless `leaveOnFailure`
-   * is false: the caller (a refresh after a claim) then reports it and keeps scoring blocked.
+   * Shows the match as it is stored on this device: after loading it, and each time it changed otherwise than by an
+   * action of this screen (settled, or scored in another tab).
    */
-  const loadMatchData = useCallback(async ({ leaveOnFailure = true }: { leaveOnFailure?: boolean } = {}): Promise<boolean> => {
-    if (!db) return false;
+  const readAndShowMatch = useCallback(async () => {
+    if (!db) return;
+    const state = await readMatchState(db, matchId);
+    if (!state) throw new LiveLoadError("matchNotFound");
+    const { match } = state;
+    // Right after sign-in the format and teams may still be downloading: wait for them (not offline).
+    await db.syncManager.awaitReferenceRows(
+      { match_formats: [match.match_format_id], teams: [match.home_team_id, match.away_team_id] },
+      referenceDataWaitMs(navigator.onLine)
+    );
+    const [formatDoc, teamDocs] = await Promise.all([
+      db.match_formats.findOne(match.match_format_id).exec(),
+      db.teams.findByIds([match.home_team_id, match.away_team_id]).exec(),
+    ]);
+    const teams = homeAndAwayTeams(match, teamDocs);
+    if (!formatDoc || !teams) throw new LiveLoadError("dataMissing");
+    if (teamId !== match.home_team_id && teamId !== match.away_team_id) throw new LiveLoadError("teamNotInMatch");
+    const home = teams.home.toJSON();
+    const away = teams.away.toJSON();
+    const isHome = teamId === home.id;
+    const playerIds = isHome ? match.home_available_players : match.away_available_players;
+    const playerDocs = await db.team_members.findByIds(playerIds as string[]).exec();
+    const players = [...playerDocs.values()].map((doc) => doc.toJSON());
+
+    setHomeTeam(home);
+    setAwayTeam(away);
+    setManagedTeam(isHome ? home : away);
+    setOpponentTeam(isHome ? away : home);
+    setTeamPlayers(players);
+    setTeamPlayerById(new Map(players.map((player) => [player.id, player])));
+    setMatchState({ ...state, match: { ...match, match_formats: formatDoc.toMutableJSON() as MatchFormat } });
+  }, [db, matchId, teamId]);
+
+  // One at a time: the last one asked for reads last, so an older reading never replaces a newer one on screen.
+  const showing = useRef<Promise<void>>(Promise.resolve());
+  const showMatch = useCallback((): Promise<void> => {
+    showing.current = showing.current.then(readAndShowMatch, readAndShowMatch);
+    return showing.current;
+  }, [readAndShowMatch]);
+
+  /**
+   * Opens the match: brings it to this device, asks for scoring, which may replace what this device had, and only then
+   * shows it. On failure the page is left for the match list with a toast that says why.
+   */
+  const loadMatchData = useCallback(async () => {
+    if (!db) return;
     const load = ++latestLoad.current;
 
     try {
       setIsLoading(true);
-      const teamId = searchParams.get("team");
       if (!teamId) {
         throw new LiveLoadError("missingTeam");
       }
@@ -320,320 +371,158 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       }
 
       setLoadingStep(1);
-      const { match, sets } = await readMatchAndSets(db, matchId);
-      if (!match) {
+      const matchDoc = await db.matches.findOne(matchId).exec();
+      if (!matchDoc) {
         throw new LiveLoadError(missingMatchReason({ online, synced }));
       }
-
-      // Right after sign-in the format and teams may still be downloading: wait for them (not offline).
-      await db.syncManager.awaitReferenceRows(
-        { match_formats: [match.match_format_id], teams: [match.home_team_id, match.away_team_id] },
-        referenceDataWaitMs(online)
-      );
-      const formatDoc = await db.match_formats
-        .findOne(match.match_format_id)
-        .exec();
-      if (!formatDoc) {
-        throw new LiveLoadError("dataMissing");
-      }
-      const format = formatDoc.toMutableJSON();
-      match.match_formats = format as MatchFormat;
-      if (match.status !== "completed") {
+      if (matchDoc.status !== "completed") {
         await ensureScorerClaim(claimBudgetMs, () => latestLoad.current === load);
       }
 
-      const teamDocs = homeAndAwayTeams(
-        match,
-        await db.teams.findByIds([match.home_team_id, match.away_team_id]).exec()
-      );
-      if (!teamDocs) {
-        throw new LiveLoadError("dataMissing");
-      }
-      const home = teamDocs.home.toJSON();
-      const away = teamDocs.away.toJSON();
-      if (teamId !== match.home_team_id && teamId !== match.away_team_id) {
-        throw new LiveLoadError("teamNotInMatch");
-      }
-      setHomeTeam(home);
-      setAwayTeam(away);
-      setManagedTeam(teamId === home.id ? home : away);
-      setOpponentTeam(teamId === home.id ? away : home);
-
       setLoadingStep(2);
-      showPlayers(await readAvailablePlayers(db, match, teamId));
-      setMatchState(await readMatchState(db, match, sets));
-      return true;
+      await showMatch();
     } catch (error) {
       console.error("Failed to load match data:", error);
-      if (leaveOnFailure) {
-        const reason = liveLoadFailureReason(error);
-        if (reason === "archived" || reason === "matchNotFound") {
-          clearLastLiveMatch(window.location.pathname + window.location.search);
-        }
-        // Never back to the list without a word: say why.
-        toast({
-          variant: "destructive",
-          title: t("live.left.title"),
-          description: t(`live.left.reasons.${reason}`),
-        });
-        router.push(routes.matches());
+      const reason = liveLoadFailureReason(error);
+      if (reason === "archived" || reason === "matchNotFound") {
+        clearLastLiveMatch(window.location.pathname + window.location.search);
       }
-      return false;
+      // Never back to the list without a word: say why.
+      toast({
+        variant: "destructive",
+        title: t("live.left.title"),
+        description: t(`live.left.reasons.${reason}`),
+      });
+      router.push(routes.matches());
     } finally {
       setIsLoading(false);
     }
-  }, [db, matchId, router, t, searchParams, ensureScorerClaim, matchApi, showPlayers]);
+  }, [db, matchId, teamId, router, t, ensureScorerClaim, matchApi, showMatch]);
 
   useEffect(() => {
     loadMatchData();
   }, [loadMatchData]);
 
-  /**
-   * After this device got scoring (forced claim, take-back, or a take-back completed in the background):
-   * pulls the match again so rows the other device pushed meanwhile are here, then loads it. Scoring stays
-   * blocked meanwhile, and after a failure (offline, timeout) until a retry succeeds. `refreshed`: the
-   * pull is already done (the take-back did it). Returns whether the match was loaded.
-   */
-  const refreshAfterClaim = useCallback(
-    async (refreshed?: boolean): Promise<boolean> => {
-      // A second call while one runs is dropped: the running one ends in the same state (loaded, or
-      // blocked with a retry), and a later call (the retry, or another background completion) starts a new refresh.
-      if (!db || refreshRunning.current) return false;
-      refreshRunning.current = true;
-      setRefreshing(true);
-      setRefreshFailed(false);
-      let loaded = false;
-      try {
-        const pulled = refreshed ?? (await db.syncManager.refreshMatch(matchId));
-        loaded = pulled && (await loadMatchData({ leaveOnFailure: false }));
-      } catch (error) {
-        console.warn("Refreshing the match after taking scoring failed:", error);
-      } finally {
-        refreshRunning.current = false;
-        setRefreshing(false);
-      }
-      if (!loaded) {
-        setRefreshFailed(true);
-        toast({ variant: "destructive", title: tSync("claim.refreshFailed") });
-      }
-      return loaded;
-    },
-    [db, matchId, loadMatchData, tSync]
-  );
-  const refreshAfterClaimRef = useRef(refreshAfterClaim);
-  useEffect(() => {
-    refreshAfterClaimRef.current = refreshAfterClaim;
-  }, [refreshAfterClaim]);
-
   useEffect(() => {
     if (!db) return;
-    previousClaim.current = undefined; // another database or match: nothing seen yet
-    const subscription = db.syncManager.tracked.get$().subscribe((matches) => {
-      const entry = matches[matchId];
-      setLostClaim(entry?.claim === "lost" ? { holder: entry.lostTo } : null);
-      // A take-back completed without this page asking (an interrupted one finished on resume): the
-      // screen still shows the match from before, so refresh it like after a forced claim.
-      const became = claimBecameHeld(previousClaim.current, entry?.claim);
-      previousClaim.current = entry?.claim;
-      if (became && !ownClaimFlow.current) void refreshAfterClaimRef.current();
-    });
+    const { tracked: trackedMatches, settled$ } = db.syncManager;
+    const subscription = trackedMatches.get$().subscribe((matches) => setTracked(matches[matchId] ?? null));
+    // Whatever settled the match (this page, or the sync by itself): the screen may show the record that was replaced.
+    subscription.add(
+      settled$.pipe(filter((settlement) => settlement.matchId === matchId)).subscribe(({ rewritten }) => {
+        setRefreshFailed(false);
+        if (rewritten) showMatch().catch((error) => console.warn("Showing the settled match failed:", error));
+      })
+    );
     return () => subscription.unsubscribe();
-  }, [db, matchId]);
+  }, [db, matchId, showMatch]);
 
-  // Resuming an interrupted match, one step at a time. An attempt is given up by cancelling the claim prompt and by
-  // leaving the page: whatever it still waits for then changes nothing. `resumeOnPrompt`: the attempt that opened the
-  // claim prompt on screen, which goes on once it is answered yes.
-  const [resuming, setResuming] = useState(false);
-  const resumeRunning = useRef(false);
-  const resumeAttempt = useRef(0);
-  const resumeOnPrompt = useRef<(() => boolean) | null>(null);
-  useEffect(
-    () => () => {
-      resumeAttempt.current += 1;
-    },
-    []
-  );
-
-  /**
-   * Scoring is on this device: puts the match back in progress, and on screen as this device has it now. Not
-   * undoable: undoing would close it again. `isWanted`: whether the attempt still stands.
-   */
-  const reopenMatch = async (isWanted: () => boolean) => {
+  /** Nobody scores the match as it is here now: this device asks for it, as when it opens the match. */
+  const askIfNobodyScores = async () => {
     if (!db) return;
-    // Another device may have taken scoring over during the wait. Its changes would then lose to this one on a take-back.
-    const mayWrite = async () => (await db.syncManager.tracked.entry(matchId))?.claim !== "lost" && isWanted();
-    const state = await resumeInterruptedMatch(db, matchId, mayWrite);
-    if (!state?.match) return;
-    if (managedTeam) showPlayers(await readAvailablePlayers(db, state.match, managedTeam.id));
-    setMatchState(state);
-  };
-
-  /** Runs one step of a resume, saying so if it fails. */
-  const runResume = async (step: () => Promise<void>) => {
-    if (resumeRunning.current) return;
-    resumeRunning.current = true;
-    setResuming(true);
-    try {
-      await step();
-    } catch (error) {
-      console.error("Failed to resume the match:", error);
-      toast({ variant: "destructive", title: t("live.interrupted.failed") });
-    } finally {
-      resumeRunning.current = false;
-      setResuming(false);
-    }
-  };
-
-  /** The Resume button: asks for scoring like opening a live match does, then puts the match back in progress. */
-  const handleResume = () => {
-    if (!db || scoringBlocked || history.isBusy()) return;
-    void runResume(async () => {
-      const attempt = ++resumeAttempt.current;
-      const isWanted = () => resumeAttempt.current === attempt;
-      const load = latestLoad.current;
-      const outcome = await ensureScorerClaim(
-        SERVER_CHECK_BUDGET_MS,
-        () => isWanted() && latestLoad.current === load,
-        (answer) => {
-          // The server gave scoring while the offline prompt was waiting for an answer: no need for one any more.
-          if (answer.kind !== "claimed" || !resumeOnPrompt.current) return;
-          resumeOnPrompt.current = null;
-          void runResume(() => reopenRefreshed(isWanted));
-        }
-      );
-      if (outcome === "prompted") resumeOnPrompt.current = isWanted;
-      if (outcome === "ours") await reopenMatch(isWanted);
-      if (outcome === "acquired") await reopenRefreshed(isWanted);
-    });
-  };
-
-  /** Scoring just came to this device: the match may have changed on the server, so it is pulled again first. */
-  const reopenRefreshed = async (isWanted: () => boolean) => {
-    if (isWanted() && (await refreshAfterClaim())) await reopenMatch(isWanted);
-  };
-
-  /** The claim prompt was answered yes: goes on with the resume that opened it, if one did. */
-  const resumeAfterPrompt = async () => {
-    const isWanted = resumeOnPrompt.current;
-    resumeOnPrompt.current = null;
-    if (isWanted) await runResume(() => reopenMatch(isWanted));
-  };
-
-  /** Cancelling the claim prompt on a closed match leaves it closed, on screen. */
-  const cancelResume = () => {
-    resumeAttempt.current += 1;
-    resumeOnPrompt.current = null;
-    setClaimPrompt(null);
+    const [entry, match] = await Promise.all([db.syncManager.tracked.entry(matchId), db.matches.findOne(matchId).exec()]);
+    if (entry?.claim !== null || match?.status === "completed") return;
+    const load = latestLoad.current;
+    await ensureScorerClaim(SERVER_CHECK_BUDGET_MS, () => latestLoad.current === load);
   };
 
   /**
-   * Forces the claim (the "taken" dialog), then pulls the match
-   * again so rows the other device pushed meanwhile are here before scoring resumes. Returns whether scoring
-   * is on this device with the match loaded; if not, a prompt or the refresh alert says what is left to do.
+   * Takes scoring from the other device (the "taken" dialog, the banner), or goes on with what stopped half way.
+   * Returns whether the match on screen may be scored here now.
    */
-  const forceClaim = async (): Promise<boolean> => {
+  const takeScoring = async (): Promise<boolean> => {
     if (!db) return false;
-    ownClaimFlow.current = true;
-    setRefreshing(true);
+    setClaimBusy(true);
+    setRefreshFailed(false);
     try {
-      let result: ClaimResult;
-      try {
-        result = await db.syncManager.claimMatch(matchId, true);
-      } catch (error) {
-        setRefreshing(false);
-        if (isClaimForbidden(error)) {
-          setClaimPrompt({ kind: "forbidden" });
-          return false;
-        }
-        console.warn("Takeover failed, the server can't be reached:", error);
-        setClaimPrompt({ kind: "offline" });
-        return false;
-      }
-      if (!result.claimed) {
-        setRefreshing(false);
-        setClaimPrompt({ kind: "taken", holder: result.holder });
+      const followUp = await db.syncManager.takeScoring(matchId);
+      if (followUp === "not-claimed") {
         toast({ variant: "destructive", title: tSync("claim.takeOverFailed") });
         return false;
       }
       setClaimPrompt(null);
-      const loaded = await refreshAfterClaim();
-      // Not loaded: the alert's retry only refreshes the match, which then offers to resume again.
-      if (!loaded) resumeOnPrompt.current = null;
-      return loaded;
-    } finally {
-      ownClaimFlow.current = false;
-    }
-  };
-
-  const handleClaimConfirm = async () => {
-    if (!db || !claimPrompt) return;
-    setClaimBusy(true);
-    try {
-      if (claimPrompt.kind === "taken") {
-        if (await forceClaim()) await resumeAfterPrompt();
-      } else {
-        await db.syncManager.claimMatchOffline(matchId);
-        setClaimPrompt(null);
-        // A lost claim stays lost offline: say so instead of closing the prompt as if nothing happened.
-        let claim: ClaimState | null | undefined;
-        try {
-          claim = (await db.syncManager.tracked.entry(matchId))?.claim;
-        } catch (error) {
-          // Unreadable: treated like the offline case, scoring goes on here.
-          console.warn("Reading the claim after confirming offline scoring failed:", error);
-        }
-        if (offlineConfirmFollowUp(claim) === "needs-connection") {
-          resumeOnPrompt.current = null;
-          toast({ variant: "destructive", title: tSync("claim.takeBackNeedsConnection") });
-        } else {
-          await resumeAfterPrompt();
-        }
+      if (followUp === "two-scores") {
+        setChoosing(true);
+        return false;
       }
+      if (followUp === "refresh-failed") {
+        setRefreshFailed(true);
+        toast({ variant: "destructive", title: tSync("claim.refreshFailed") });
+        return false;
+      }
+      await showMatch();
+      await askIfNobodyScores();
+      return true;
+    } catch (error) {
+      if (isClaimForbidden(error)) {
+        setClaimPrompt({ kind: "forbidden" });
+        return false;
+      }
+      console.warn("Taking scoring failed, the server can't be reached:", error);
+      setClaimPrompt({ kind: "offline" });
+      return false;
     } finally {
       setClaimBusy(false);
     }
+  };
+
+  /** The score choice ended: the match on this device is settled, and shown again if it changed (see `settled$`). */
+  const onChoiceOver = async (chosen: Chosen | null) => {
+    setChoosing(false);
+    if (chosen === "put-aside") {
+      toast({ title: tSync("choice.goneAside"), description: tSync("choice.goneAsideDetails") });
+      router.push(routes.matches());
+      return;
+    }
+    if (chosen) toast({ title: tSync("choice.kept"), description: tSync("choice.keptDetails") });
+    await askIfNobodyScores();
   };
 
   /**
-   * The banner, after its confirmation: takes scoring back, discarding this device's changes the
-   * takeover superseded so it shows the match as the server has it. Scoring stays blocked until
-   * the match is reset, refreshed and loaded again.
+   * The "offline" dialog: scores here without knowing who else does; the match is settled once the server answers.
+   * Returns whether it may be scored here now.
    */
-  const handleTakeBack = async () => {
-    if (!db) return;
-    ownClaimFlow.current = true;
+  const scoreOffline = async (): Promise<boolean> => {
+    if (!db) return false;
     setClaimBusy(true);
-    setRefreshing(true);
     try {
-      let outcome: Awaited<ReturnType<typeof db.syncManager.takeBackMatch>>;
-      try {
-        outcome = await db.syncManager.takeBackMatch(matchId);
-      } catch (error) {
-        setRefreshing(false);
-        if (isClaimForbidden(error)) {
-          setClaimPrompt({ kind: "forbidden" });
-          return;
-        }
-        console.warn("Taking scoring back failed, the server can't be reached:", error);
-        setClaimPrompt({ kind: "offline" });
-        return;
-      }
-      const followUp = claimFollowUp(outcome.claim.claimed, outcome.refreshed);
-      if (followUp === "not-claimed") {
-        setRefreshing(false);
-        toast({ variant: "destructive", title: tSync("claim.takeOverFailed") });
-        return;
-      }
-      // The held claim may reach the subscription after this flow ended: it isn't a background completion.
-      previousClaim.current = "held";
-      // "reload": the take-back pulled the match, load it. "refresh-failed": the pull timed out; refreshAfterClaim
-      // reports it and keeps scoring blocked until a retry succeeds.
-      await refreshAfterClaim(followUp === "reload");
+      await db.syncManager.claimMatchOffline(matchId);
+      const claim = (await db.syncManager.tracked.entry(matchId))?.claim;
+      setClaimPrompt(null);
+      // Still not this device's to score: say so instead of closing the prompt as if nothing happened.
+      const needsConnection = offlineConfirmFollowUp(claim) === "needs-connection";
+      if (needsConnection) toast({ variant: "destructive", title: tSync("claim.takeBackNeedsConnection") });
+      // The match may have reached this device while the question was on screen.
+      await showMatch();
+      return !needsConnection;
     } finally {
-      ownClaimFlow.current = false;
       setClaimBusy(false);
     }
   };
+
+  /** The one way this page writes the match (SyncManager.record): refused when this device or this screen may not. */
+  const record = useCallback<RecordWrite>(
+    (displayed, write) => {
+      if (!db) throw new Error("the local database is not open");
+      return db.syncManager.record(matchId, displayed, write);
+    },
+    [db, matchId]
+  );
+
+  /**
+   * Says why SyncManager.record refused an action; false for any other error. A screen behind the match stored on this
+   * device is brought up to it.
+   */
+  const explainRefusal = useCallback(
+    async (error: unknown): Promise<boolean> => {
+      if (!(error instanceof WriteRefusedError)) return false;
+      const behind = error.reason === "screen-behind";
+      if (behind) await showMatch().catch((failed) => console.warn("Showing the stored match failed:", failed));
+      toast({ variant: "destructive", title: tSync(behind ? "claim.screenReloaded" : "claim.notRecorded") });
+      return true;
+    },
+    [showMatch, tSync]
+  );
 
   const onSetSetupComplete = useCallback(
     async (newSet: Set) => {
@@ -641,9 +530,10 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       const command = new SetSetupCommand(matchState, newSet, db);
 
       try {
-        const newMatchState = await history.executeCommand(command, matchState);
+        const newMatchState = await history.executeCommand(command, matchState, record);
         setMatchState(newMatchState);
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to complete set setup:", error);
         toast({
           variant: "destructive",
@@ -652,7 +542,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState, history, t, scoringBlocked]
+    [db, matchState, history, record, explainRefusal, t, scoringBlocked]
   );
 
   const onSubstitutionRecorded = useCallback(
@@ -661,7 +551,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       const command = new SubstitutionCommand(matchState, substitution, db);
 
       try {
-        const newMatchState = await history.executeCommand(command, matchState);
+        const newMatchState = await history.executeCommand(command, matchState, record);
 
         setMatchState(newMatchState);
 
@@ -676,6 +566,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
               : t("matches.toast.substitutionRecordedDesc"),
         });
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to record substitution:", error);
         toast({
           variant: "destructive",
@@ -684,7 +575,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState, history, teamPlayerById, t, scoringBlocked]
+    [db, matchState, history, record, explainRefusal, teamPlayerById, t, scoringBlocked]
   );
 
   // Late players (an existing team member joins the match in progress). `requestLatePlayer` opens the
@@ -714,19 +605,21 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       const field =
         managedTeam.id === matchState.match.home_team_id ? "home_available_players" : "away_available_players";
       try {
-        const doc = await db.matches.findOne(matchId).exec();
-        if (!doc) throw new Error(t("live.matchNotFound"));
-        await doc.incrementalModify((data) => ({ ...data, [field]: withLatePlayer(data[field], player.id) }));
+        await record(matchState, async () => {
+          const doc = await db.matches.findOne(matchId).exec(true);
+          await doc.incrementalModify((data) => ({ ...data, [field]: withLatePlayer(data[field], player.id) }));
+        });
         setTeamPlayers((players) => (players.some((p) => p.id === player.id) ? players : [...players, player]));
         setTeamPlayerById((byId) => new Map(byId).set(player.id, player));
         toast({ title: t("live.latePlayer.added", { name: player.name }) });
         closeLatePlayer(player);
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to add a late player:", error);
         toast({ variant: "destructive", title: t("live.latePlayer.addError") });
       }
     },
-    [db, scoringBlocked, matchState.match, managedTeam, matchId, t, closeLatePlayer]
+    [db, scoringBlocked, matchState, managedTeam, matchId, record, explainRefusal, t, closeLatePlayer]
   );
   const onAddLatePlayer = scoringBlocked ? undefined : requestLatePlayer;
   // Scoring got blocked (claim lost, refresh) with the picker open: taps would silently do nothing, so close
@@ -739,19 +632,34 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     resolve?.(null);
   }, [scoringBlocked]);
 
+  const onEventRecorded = useCallback(
+    async (event: Event) => {
+      if (!db || scoringBlocked) return false;
+      try {
+        await record(matchState, () => db.events.insert(event));
+        return true;
+      } catch (error) {
+        if (await explainRefusal(error)) return false;
+        throw error;
+      }
+    },
+    [db, matchState, record, explainRefusal, scoringBlocked]
+  );
+
   const onPlayerStatRecorded = useCallback(
     async (stat: PlayerStat) => {
       if (!db || scoringBlocked || history.isBusy()) return;
 
       const command = new PlayerStatCommand(matchState, stat, db);
       try {
-        const newMatchState = await history.executeCommand(command, matchState);
+        const newMatchState = await history.executeCommand(command, matchState, record);
         void platform.haptics[hapticFor(matchState, newMatchState)]().catch(() => {});
         setMatchState(newMatchState);
         if (newMatchState.match!.status === "completed") {
           onMatchCompleted();
         }
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to record stat:", error);
         toast({
           variant: "destructive",
@@ -760,7 +668,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState, history, t, scoringBlocked]
+    [db, matchState, history, record, explainRefusal, t, scoringBlocked]
   );
 
   const onPointRecorded = useCallback(
@@ -771,13 +679,14 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       const myTeam = managedTeam!.id === point.scoring_team_id;
       const command = new ScorePointCommand(matchState, point, myTeam, db);
       try {
-        const newMatchState = await history.executeCommand(command, matchState);
+        const newMatchState = await history.executeCommand(command, matchState, record);
         void platform.haptics[hapticFor(matchState, newMatchState)]().catch(() => {});
         setMatchState(newMatchState);
         if (newMatchState.match!.status === "completed") {
           onMatchCompleted();
         }
       } catch (error) {
+        if (await explainRefusal(error)) return;
         console.error("Failed to record point:", error);
         toast({
           variant: "destructive",
@@ -786,7 +695,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         });
       }
     },
-    [db, matchState, managedTeam?.id, history, t, scoringBlocked]
+    [db, matchState, managedTeam?.id, history, record, explainRefusal, t, scoringBlocked]
   );
 
   const onMatchCompleted = () => {
@@ -815,22 +724,74 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const handleCloseMatch = async () => {
     if (!db || scoringBlocked || history.isBusy()) return;
     try {
-      setMatchState(await history.executeCommand(new CloseMatchCommand(matchState, db), matchState));
+      setMatchState(await history.executeCommand(new CloseMatchCommand(matchState, db), matchState, record));
     } catch (error) {
+      if (await explainRefusal(error)) return;
       console.error("Failed to close the match:", error);
       toast({ variant: "destructive", title: t("live.close.failed") });
     }
   };
 
+  const interrupted = !!matchState.match && isInterruptedMatch(matchState.match);
+  const [resuming, setResuming] = useState(false);
+
+  /** Scoring is on this device: puts the match back in progress, and on screen as this device has it now. */
+  const reopenMatch = async (isCurrent: () => boolean) => {
+    if (!db || !isCurrent()) return;
+    setResuming(true);
+    try {
+      await resumeInterruptedMatch(db, matchId, record);
+      await showMatch();
+    } catch (error) {
+      if (await explainRefusal(error)) return;
+      console.error("Failed to resume the match:", error);
+      toast({ variant: "destructive", title: t("live.interrupted.failed") });
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  /** The Resume button: asks for scoring like opening a match in progress does, then puts this one back in progress. */
+  const handleResume = async () => {
+    if (!db || scoringBlocked || resuming) return;
+    const load = latestLoad.current;
+    const isCurrent = () => latestLoad.current === load;
+    // Recorded beside the other score, like any action, until a person chooses.
+    if (twoScores) return reopenMatch(isCurrent);
+    setResuming(true);
+    try {
+      await ensureScorerClaim(SERVER_CHECK_BUDGET_MS, isCurrent, () => reopenMatch(isCurrent));
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  /** Cancelling the claim prompt leaves a match in progress; a closed one stays on screen, closed. */
+  const cancelClaim = () => {
+    if (!interrupted) return router.push(routes.matches());
+    latestLoad.current += 1;
+    setClaimPrompt(null);
+  };
+
+  /** The claim prompt answered yes. On a closed match, the Resume button opened it: goes on with that. */
+  const confirmClaim = async () => {
+    // The answer given here is the one that counts, not a late one of the server.
+    if (interrupted) latestLoad.current += 1;
+    const load = latestLoad.current;
+    const isOurs = await (claimPrompt?.kind === "taken" ? takeScoring() : scoreOffline());
+    if (isOurs && interrupted) await reopenMatch(() => latestLoad.current === load);
+  };
+
   const handleUndo = async () => {
     if (history.isBusy()) return;
     try {
-      const state = await history.undo(matchState);
+      const state = await history.undo(matchState, record);
       setMatchState(state);
 
       // Compact: the user checks the score right after an undo.
       toast({ variant: "compact", title: t("live.actionUndone") });
     } catch (error) {
+      if (await explainRefusal(error)) return;
       console.error("Failed to undo action:", error);
       toast({
         variant: "destructive",
@@ -889,41 +850,53 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     return <div>{t("live.matchNotFound")}</div>;
   }
 
-  /** What replaces the scoring controls (or the way back into an interrupted match) while scoring is blocked. */
-  const renderBlocked = () => {
-    if (lostClaim) {
-      return (
-        <TakenOverBanner holder={lostClaim.holder} busy={claimBusy} onTakeBack={() => void handleTakeBack()} />
-      );
-    }
-    if (claimPrompt) return null;
-    if (refreshing) {
+  // What keeps this device from scoring, above the final score or instead of the scoring controls.
+  const renderClaimNotice = () => {
+    if (otherAccount) return <OtherAccountNotice />;
+    if (claimBusy) {
       return (
         <div className="h-full flex items-center justify-center" role="status" aria-busy="true">
           <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary" />
         </div>
       );
     }
-    if (refreshFailed) {
-      return (
-        <Alert variant="destructive" className="m-2 w-auto" data-testid="refresh-failed">
-          <AlertDescription className="flex flex-col items-start gap-2">
-            <span>{tSync("claim.refreshFailed")}</span>
-            <Button size="sm" variant="outline" onClick={() => void refreshAfterClaim()} data-testid="retry-refresh">
-              {tSync("badge.retry")}
-            </Button>
-          </AlertDescription>
-        </Alert>
-      );
+    if (settling) return <UnfinishedNotice failed={refreshFailed} onRetry={() => void takeScoring()} />;
+    if (lost) {
+      const state = replaced ? "replaced" : "taken-over";
+      return <TakenOverBanner holder={tracked.lostTo} state={state} onTakeBack={() => void takeScoring()} />;
     }
     return null;
   };
+  // Doesn't keep this device from scoring: shown above everything else.
+  const twoScoresNotice = twoScores && <TwoScoresBanner onOpen={() => setChoosing(true)} />;
+
+  const claimDialog = choosing && db ? (
+    <ScoreChoiceDialog
+      matchId={matchId}
+      manager={db.syncManager}
+      onLater={() => {
+        setChoosing(false);
+        setRefreshFailed(settling);
+      }}
+      onOver={(chosen) => void onChoiceOver(chosen)}
+    />
+  ) : (
+    <ScorerClaimDialog
+      prompt={otherAccount ? null : claimPrompt}
+      busy={claimBusy}
+      onCancel={cancelClaim}
+      onConfirm={() => void confirmClaim()}
+    />
+  );
 
   if (matchState.match.status === "completed") {
-    const interrupted = isInterruptedMatch(matchState.match);
+    const claimNotice = renderClaimNotice();
     const { home_score, away_score } = matchState.match;
     return (
       <div className="space-y-1">
+        {twoScoresNotice}
+        {claimNotice}
+        {claimDialog}
         <div className="w-full ml-auto">
           <MatchScoreDetails
             match={interrupted ? { ...matchState.match, home_score: home_score ?? 0, away_score: away_score ?? 0 } : matchState.match}
@@ -935,9 +908,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
         {interrupted && (
           <InterruptedMatchPanel
-            blocked={renderBlocked()}
+            blocked={!!claimNotice}
             onUndo={undoAvailable ? () => void handleUndo() : undefined}
-            onResume={handleResume}
+            onResume={() => void handleResume()}
             resuming={resuming}
           />
         )}
@@ -983,15 +956,6 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
             </Tooltip>
           </TooltipProvider>
         </div>
-
-        {interrupted && (
-          <ScorerClaimDialog
-            prompt={claimPrompt}
-            busy={claimBusy}
-            onCancel={cancelResume}
-            onConfirm={() => void handleClaimConfirm()}
-          />
-        )}
       </div>
     );
   }
@@ -1030,6 +994,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
           }
           currentLineup={matchState.currentSet?.current_lineup}
           onSubstitutionRecorded={onSubstitutionRecorded}
+          onEventRecorded={onEventRecorded}
           onAddLatePlayer={onAddLatePlayer}
         />
       );
@@ -1063,7 +1028,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   // Helper to render main content
   const renderMainContent = () => {
     if (!matchState.match) return null;
-    if (scoringBlocked) return renderBlocked();
+    const notice = renderClaimNotice();
+    if (notice) return notice;
+    if (claimPrompt) return null;
 
     if (!matchState.currentSet || matchState.currentSet.status === "completed") {
       return (
@@ -1147,6 +1114,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       </div>
 
       <LandscapeHint matchId={matchId} />
+      {twoScoresNotice}
 
       {/* Row 2: Content - Responsive Layout */}
       <div className="flex-1 overflow-hidden">
@@ -1271,12 +1239,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         </div>
       </div>
 
-      <ScorerClaimDialog
-        prompt={claimPrompt}
-        busy={claimBusy}
-        onCancel={() => router.push(routes.matches())}
-        onConfirm={() => void handleClaimConfirm()}
-      />
+      {claimDialog}
 
       <CloseMatchDialog
         open={closeOpen}

@@ -234,7 +234,6 @@
     "syncWarningDesc": "Some data may not be fully synced. Continue anyway?",
     "failedLoadMatchData": "Failed to load match data",
     "failedCompleteSetSetup": "Failed to complete set setup",
-    "databaseNotAvailable": "Database not available",
     "cannotRecordSubstitution": "Cannot record substitution without an active set",
     "substitutionHandlerNotAvailable": "Substitution handler not available",
     "failedRecordSubstitution": "Failed to record substitution",

@@ -15,6 +15,17 @@ export function seedTeams(server: FakeSupabaseServer): void {
   server.seed("team_members", { id: PLAYER_ID, team_id: HOME_TEAM_ID, name: "Player 7", number: 7, role: "player" });
 }
 
+export const aFormat = (id = FORMAT_ID) => ({
+  id,
+  description: "Test",
+  format: "6x6" as const,
+  sets_to_win: 3,
+  rotation: true,
+  point_by_set: 25,
+  point_final_set: 15,
+  decisive_point: false,
+});
+
 export function seedServerMatch(server: FakeSupabaseServer, overrides: Record<string, unknown> = {}): string {
   const id = randomUUID();
   server.seed("matches", {
@@ -52,6 +63,9 @@ export function aSet(matchId: string, overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+/** The score after this many rallies of a set the sides win in turn: nobody ever wins it. */
+export const evenScore = (rallies: number) => ({ home_score: Math.ceil(rallies / 2), away_score: Math.floor(rallies / 2) });
 
 export function aPlayerStat(matchId: string, setId: string, overrides: Record<string, unknown> = {}) {
   const t = nowIso();

@@ -38,7 +38,9 @@ import { getDatabase, getDatabaseName, getStorage } from "@/lib/rxdb/database";
 import { Label } from "@/components/ui/label";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
-import { useUnsentBreakdownFor, useUnsentCountFor } from "@/hooks/use-unsent-guard";
+import { keepsLocalData } from "@/components/sync/what-waits";
+import { useSyncStatus } from "@/hooks/use-sync-status";
+import { useSetAsideCount, useUnsentCountFor } from "@/hooks/use-unsent-guard";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "@/lib/rxdb/sync/types";
 import { useAuth } from "@/contexts/auth-context";
 import {
@@ -97,10 +99,18 @@ export default function SettingsPage() {
   // null (not counted yet) blocks too: clearing stays disabled until nothing unsent is confirmed.
   const unsentStats = useUnsentCountFor(STATS_TABLES);
   const unsentMatchData = useUnsentCountFor(MATCH_COLLECTIONS);
-  const unsentMatchBreakdown = useUnsentBreakdownFor(MATCH_COLLECTIONS);
-  const statsClearBlocked = unsentStats !== 0;
-  const matchDataClearBlocked = unsentMatchData !== 0;
+  const syncStatus = useSyncStatus();
   const { localDb: db } = useLocalDb();
+  const toChoose = !syncStatus || syncStatus.matches.some((match) => match.choice);
+  const waits = keepsLocalData(syncStatus);
+  const statsClearBlocked = unsentStats !== 0 || waits;
+  // What this account has to settle before it is deleted; a match to choose the score of may have no unsent change.
+  const ownUnsent = db && syncStatus && {
+    pending: Math.max(syncStatus.pendingCount, toChoose ? 1 : 0),
+    rejected: syncStatus.rejectedCount,
+  };
+  const matchDataClearBlocked = unsentMatchData !== 0 || waits;
+  const setAsideCount = useSetAsideCount();
   const { theme, setTheme } = useTheme();
   const { session, reloadUser, user } = useAuth();
   const profileName = [user?.profile?.first_name, user?.profile?.last_name].filter(Boolean).join(" ");
@@ -192,11 +202,12 @@ export default function SettingsPage() {
   };
 
   /**
-   * Whether changes of these tables are still unsent. Counted again right before deleting: the count
-   * the buttons were enabled from may be stale (a change recorded or rejected since).
+   * Whether changes of these tables are still unsent, or a score still to choose. Counted again right before deleting:
+   * the count the buttons were enabled from may be stale (a change recorded or rejected since).
    */
   const hasUnsentChanges = async (tables: readonly MatchCollectionName[]): Promise<boolean> =>
-    (await db!.pendingChanges.count({ tables: [...tables], statuses: ["pending", "rejected"] })) > 0;
+    (await db!.pendingChanges.count({ tables: [...tables] })) > 0 ||
+    Object.values(await db!.syncManager.tracked.get()).some(({ claim }) => claim === "two-scores");
 
   const notifyClearBlocked = () =>
     toast({ variant: "destructive", title: t("errors.generic"), description: tSync("guards.clearBlocked") });
@@ -275,6 +286,11 @@ export default function SettingsPage() {
     try {
       if (await hasUnsentChanges(MATCH_COLLECTIONS)) {
         notifyClearBlocked();
+        return;
+      }
+      // They are in the database itself: the other buttons leave them alone.
+      if ((await db!.syncManager.setAside.list()).length > 0) {
+        toast({ variant: "destructive", title: t("errors.generic"), description: tSync("guards.clearSetAside") });
         return;
       }
       await removeRxDatabase(getDatabaseName(), getStorage());
@@ -684,9 +700,14 @@ export default function SettingsPage() {
           <CardContent className="p-6">
             <div className="space-y-4">
               <Label>{t('localData.title')}</Label>
-              {(unsentMatchData ?? 0) > 0 && (
+              {((unsentMatchData ?? 0) > 0 || (syncStatus && toChoose)) && (
                 <p className="text-sm text-destructive" data-testid="clear-blocked">
                   {tSync("guards.clearBlocked")}
+                </p>
+              )}
+              {(setAsideCount ?? 0) > 0 && (
+                <p className="text-sm text-muted-foreground" data-testid="clear-set-aside">
+                  {tSync("guards.clearSetAside")}
                 </p>
               )}
               <div className="grid grid-cols-1 gap-4">
@@ -755,7 +776,7 @@ export default function SettingsPage() {
                 <Button
                   type="button"
                   variant="destructive"
-                  disabled={isDeletingCache || matchDataClearBlocked}
+                  disabled={isDeletingCache || matchDataClearBlocked || setAsideCount !== 0}
                   onClick={() => void handleResetLocalCache()}
                 >
                   {isDeletingCache ? (
@@ -778,7 +799,11 @@ export default function SettingsPage() {
         <DeleteAccountCard
           email={session.user.email}
           userId={session.user.id}
-          unsentChanges={db ? unsentMatchBreakdown : null}
+          unsentChanges={ownUnsent || null}
+          setAsideCount={setAsideCount ?? 0}
+          keepsDatabase={async () =>
+            !db || (await hasUnsentChanges(MATCH_COLLECTIONS)) || (await db.syncManager.setAside.list()).length > 0
+          }
           onDiscardRejected={() => (db ? db.syncManager.discardRejected() : Promise.reject(new Error("local database not open")))}
         />
       )}

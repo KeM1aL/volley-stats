@@ -2,45 +2,53 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Check, CloudOff, LoaderCircle, TriangleAlert, UserX } from "lucide-react";
+import { Archive, Check, CloudOff, GitCompareArrows, LoaderCircle, TriangleAlert, UserX } from "lucide-react";
+import { GuardedLink } from "@/components/guarded-link";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useLocalDb } from "@/components/providers/local-database-provider";
 import { useSyncStatus } from "@/hooks/use-sync-status";
+import { useAuth } from "@/contexts/auth-context";
+import { isLivePageOf } from "@/lib/matches/last-live-match";
+import { routes } from "@/lib/routes";
 import { cn } from "@/lib/utils";
-import type { ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
 import type { SyncBadgeState } from "@/lib/rxdb/sync/status";
-import { formatTime } from "./format";
+import { SaveScoreButton, SetAsideList } from "./set-aside-list";
 import { SyncReason } from "./sync-reason";
-import { useMatchLabels } from "./use-match-labels";
+import { useMatchLabels, type MatchLabel } from "./use-match-labels";
 
 const ICONS: Record<SyncBadgeState, typeof Check> = {
   saved: Check,
+  "set-aside": Archive,
   uploading: LoaderCircle,
   waiting: CloudOff,
   problem: TriangleAlert,
+  choice: GitCompareArrows,
   "other-account": UserX,
 };
 
-function SupersededLine({ holder }: { holder: ScorerInfo | null }) {
+/** To the live page of the match, which asks. Nothing on that page itself: its banner has the button. */
+function ChoiceLink({ matchId, label }: { matchId: string; label?: MatchLabel }) {
   const t = useTranslations("sync");
+  const { user } = useAuth();
+  if (!label || isLivePageOf(matchId)) return null;
+  const own = new Set(user?.teamMembers?.map((member) => member.team_id));
+  const team = label.teamIds.find((id) => own.has(id)) ?? label.teamIds[0];
   return (
-    <p className="text-muted-foreground">
-      {t("badge.superseded", {
-        name: holder?.name ?? t("badge.unknownScorer"),
-        time: formatTime(holder?.claimedAt) ?? "—",
-      })}
-    </p>
+    <GuardedLink href={routes.matchLive(matchId, { team })} className="font-medium underline underline-offset-4" data-testid="score-choice-link">
+      {t("badge.openChoice")}
+    </GuardedLink>
   );
 }
 
 /**
  * Whether this device's match data is on the server (spec section 8).
- * `compact` (live match header) shows the icon only. The "All saved" toast is not here: `AllSavedToast` (in `SyncStatusProvider`) fires it. `fullLabel` (the app's Profile page) always shows the status text, on any width.
+ * `compact` (live match header) shows the icon only. The "All saved" toast is not here: `SyncToasts` (in `SyncStatusProvider`) fires it. `fullLabel` (the app's Profile page) always shows the status text, on any width.
  */
 export function SyncBadge({ compact = false, fullLabel = false }: { compact?: boolean; fullLabel?: boolean }) {
   const t = useTranslations("sync");
   const { localDb } = useLocalDb();
+  const { user } = useAuth();
   const status = useSyncStatus();
   const [showSavedLabel, setShowSavedLabel] = useState(false);
   const previousState = useRef<SyncBadgeState | null>(null);
@@ -50,7 +58,7 @@ export function SyncBadge({ compact = false, fullLabel = false }: { compact?: bo
     if (!state) return;
     const previous = previousState.current;
     previousState.current = state;
-    if (state !== "saved" || !previous || previous === "saved") return;
+    if (!["saved", "set-aside"].includes(state) || !previous || previous === state) return;
     setShowSavedLabel(true);
   }, [state]);
 
@@ -62,18 +70,23 @@ export function SyncBadge({ compact = false, fullLabel = false }: { compact?: bo
     return () => clearTimeout(timer);
   }, [showSavedLabel]);
 
-  const labels = useMatchLabels(status?.matches.map((match) => match.matchId) ?? []);
+  const labels = useMatchLabels([
+    ...(status?.matches.map((match) => match.matchId) ?? []),
+    ...(status?.setAside.map((score) => score.match_id) ?? []),
+  ]);
   if (!status || !localDb) return null;
 
   const Icon = ICONS[status.state];
   const label = {
     saved: t("badge.saved"),
+    "set-aside": t("badge.setAside"),
     uploading: t("badge.uploading", { count: status.pendingCount }),
     waiting: t("badge.waiting", { count: status.pendingCount }),
     problem: t("badge.problem", { count: status.rejectedCount }),
+    choice: t("badge.choice"),
     "other-account": t("badge.otherAccount"),
   }[status.state];
-  const showLabel = fullLabel || (!compact && (status.state !== "saved" || showSavedLabel));
+  const showLabel = fullLabel || (!compact && (!["saved", "set-aside"].includes(status.state) || showSavedLabel));
 
   return (
     <Popover>
@@ -87,7 +100,7 @@ export function SyncBadge({ compact = false, fullLabel = false }: { compact?: bo
           className={cn(
             "gap-1.5 px-2 text-xs",
             status.state === "problem" && "text-destructive",
-            status.state === "other-account" && "text-amber-600",
+            (status.state === "other-account" || status.state === "choice") && "text-amber-600",
             status.state === "waiting" && "text-muted-foreground"
           )}
         >
@@ -95,15 +108,14 @@ export function SyncBadge({ compact = false, fullLabel = false }: { compact?: bo
           {showLabel && <span className={cn("max-w-56 truncate", !fullLabel && "hidden sm:inline")}>{label}</span>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 space-y-3" data-testid="sync-details">
+      <PopoverContent align="end" className="max-h-(--radix-popover-content-available-height) w-80 space-y-3 overflow-y-auto" data-testid="sync-details">
         <p className="text-sm font-medium">{label}</p>
-        {status.matches.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("badge.noIssues")}</p>
-        ) : (
+        {status.state === "saved" && <p className="text-sm text-muted-foreground">{t("badge.noIssues")}</p>}
+        {status.matches.length > 0 && (
           <ul className="space-y-2">
             {status.matches.map((match) => (
               <li key={match.matchId} className="space-y-1 text-sm">
-                <p className="truncate font-medium">{labels.get(match.matchId) ?? match.matchId}</p>
+                <p className="truncate font-medium">{labels.get(match.matchId)?.text ?? match.matchId}</p>
                 {(match.pending > 0 || match.rejected > 0) && (
                   <p className="text-muted-foreground">
                     {t("badge.matchLine", { pending: match.pending, rejected: match.rejected })}
@@ -112,7 +124,10 @@ export function SyncBadge({ compact = false, fullLabel = false }: { compact?: bo
                 {match.reasons.map((reason) => (
                   <SyncReason key={`${reason.code}:${JSON.stringify(reason.params)}`} reason={reason} />
                 ))}
-                {match.superseded > 0 && <SupersededLine holder={match.lostTo} />}
+                {user && match.rejected > 0 && (
+                  <SaveScoreButton read={() => localDb.syncManager.refusedScore(match.matchId)} testId="refused-save" />
+                )}
+                {match.choice && <ChoiceLink matchId={match.matchId} label={labels.get(match.matchId)} />}
               </li>
             ))}
           </ul>
@@ -121,6 +136,9 @@ export function SyncBadge({ compact = false, fullLabel = false }: { compact?: bo
           <Button size="sm" className="w-full" onClick={() => void localDb.syncManager.retryRejected()}>
             {t("badge.retry")}
           </Button>
+        )}
+        {status.setAside.length > 0 && (
+          <SetAsideList entries={status.setAside} scores={localDb.syncManager.setAside} labels={labels} />
         )}
       </PopoverContent>
     </Popover>

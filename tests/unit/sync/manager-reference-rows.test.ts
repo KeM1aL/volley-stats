@@ -1,22 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { AWAY_TEAM_ID, FORMAT_ID, HOME_TEAM_ID } from "../helpers/fixtures";
+import { aFormat, AWAY_TEAM_ID, FORMAT_ID, HOME_TEAM_ID } from "../helpers/fixtures";
 import { waitFor } from "../helpers/wait";
 import { setupManagerSuite } from "./manager-helpers";
 
 /** What the live page needs before it can show a match: its format and both teams. */
 const MATCH_ROWS = { match_formats: [FORMAT_ID], teams: [HOME_TEAM_ID, AWAY_TEAM_ID] };
-
-const aFormat = (id = FORMAT_ID) => ({
-  id,
-  description: "Test",
-  format: "6x6",
-  sets_to_win: 3,
-  rotation: true,
-  point_by_set: 25,
-  point_final_set: 15,
-  decisive_point: false,
-});
 
 async function timed<T>(work: Promise<T>): Promise<{ value: T; elapsedMs: number }> {
   const start = Date.now();

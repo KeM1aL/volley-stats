@@ -1,4 +1,5 @@
 import type { LocalDatabase } from "../collections";
+import { modifyLocal } from "../local-doc";
 import { filter, firstValueFrom, map, NEVER, of, takeUntil, timeout, type Observable } from "rxjs";
 
 /** Local doc `sync-state-<matchId>`: has this match's first pull completed on this device? */
@@ -27,22 +28,9 @@ export class SyncStates {
    * step). Returns whether it had: then the status stays "synced".
    */
   async markSyncing(matchId: string): Promise<boolean> {
-    const id = docId(matchId);
     const syncing: MatchSyncState = { matchId, status: "syncing", lastSyncTime: Date.now() };
-    let doc = await this.db.getLocal<MatchSyncState>(id);
-    if (!doc) {
-      try {
-        await this.db.insertLocal<MatchSyncState>(id, syncing);
-        return false;
-      } catch (err) {
-        // Written meanwhile (the first pull completed): decide on that version.
-        if ((err as { status?: number })?.status !== 409) throw err;
-        doc = await this.db.getLocal<MatchSyncState>(id);
-        if (!doc) throw err;
-      }
-    }
     let synced = false;
-    await doc.incrementalModify((current: MatchSyncState) => {
+    await modifyLocal<MatchSyncState>(this.db, docId(matchId), syncing, (current) => {
       synced = current.status === "synced";
       return synced ? current : syncing;
     });

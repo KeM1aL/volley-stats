@@ -109,7 +109,7 @@
     "title": "Eliminar cuenta",
     "description": "Elimina tu cuenta de forma permanente. Los partidos y estadísticas se quedan en sus equipos.",
     "button": "Eliminar cuenta",
-    "unsentBlocked": "Espera a que se envíen tus cambios antes de eliminar tu cuenta.",
+    "unsentBlocked": "Espera a que se envíen tus cambios y elige el marcador de los partidos registrados en dos dispositivos antes de eliminar tu cuenta.",
     "dialogTitle": "¿Eliminar tu cuenta?",
     "deleted": "Se elimina: tu acceso, tu perfil, tus membresías de clubes y equipos.",
     "kept": "Se conserva: los partidos y estadísticas, y los equipos que cedes.",
@@ -128,7 +128,8 @@
     "discardBody": "Estos cambios solo están en este dispositivo y se eliminarán. Después, el dispositivo mostrará los partidos tal como están en el servidor.",
     "discardConfirm": "Descartarlos",
     "discardFailed": "No se pudieron descartar los cambios. Comprueba tu conexión e inténtalo de nuevo.",
-    "discardOtherTab": "La aplicación está abierta en otra pestaña. Cierra las demás pestañas de la aplicación e inténtalo de nuevo."
+    "discardOtherTab": "La aplicación está abierta en otra pestaña. Cierra las demás pestañas de la aplicación e inténtalo de nuevo.",
+    "setAsideFirst": "Los marcadores que apartaste se quedan en este dispositivo, pero no podrás guardar sus archivos una vez eliminada la cuenta. Guárdalos antes desde el indicador de sincronización."
   },
   "privacyLink": "Política de privacidad"
 }

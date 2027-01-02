@@ -17,17 +17,23 @@ import { Button } from "@/components/ui/button";
 import type { ScorerInfo } from "@/lib/rxdb/sync/scorer-claim";
 import { formatTime } from "./format";
 
+const MESSAGES = {
+  "taken-over": "claim.takenOverBanner",
+  replaced: "claim.replacedBanner",
+} as const;
+
 /**
- * Shown instead of the scoring controls once another device took the match over. Scoring can be
- * taken back after a confirmation: this device's changes superseded by the takeover are discarded.
+ * Another device scores the match, and nothing of it is unsent here: shown instead of the scoring controls. Scoring can be
+ * taken (back) after a confirmation, from the score on the server.
  */
 export function TakenOverBanner({
   holder,
-  busy,
+  state,
   onTakeBack,
 }: {
   holder: ScorerInfo | null;
-  busy: boolean;
+  /** `replaced`: a person kept the other device's score, which took the place of the one made here. */
+  state: keyof typeof MESSAGES;
   onTakeBack: () => void;
 }) {
   const t = useTranslations("sync");
@@ -37,7 +43,7 @@ export function TakenOverBanner({
     <Alert data-testid="taken-over-banner" className="m-2 w-auto">
       <AlertDescription className="flex flex-col items-start gap-2">
         <span>
-          {t("claim.takenOverBanner", {
+          {t(MESSAGES[state], {
             name,
             device: holder?.deviceLabel ?? "—",
             time: formatTime(holder?.claimedAt) ?? "—",
@@ -46,7 +52,6 @@ export function TakenOverBanner({
         <Button
           size="sm"
           variant="outline"
-          disabled={busy}
           onClick={() => setConfirming(true)}
           data-testid="take-back-scoring"
         >

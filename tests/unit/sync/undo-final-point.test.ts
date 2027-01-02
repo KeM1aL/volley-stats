@@ -6,6 +6,7 @@ import type { VolleyballDatabase } from "@/lib/rxdb/database";
 import type { Match, MatchFormat, PlayerStat, ScorePoint, Set } from "@/lib/types";
 import { aPlayerStat, aScorePoint, AWAY_TEAM_ID } from "../helpers/fixtures";
 import { expectServerEqualsDevice, type TestDevice } from "../helpers/test-device";
+import { waitFor } from "../helpers/wait";
 import { serverPoints, setupManagerSuite } from "./manager-helpers";
 
 const LINEUP = Object.fromEntries(["p1", "p2", "p3", "p4", "p5", "p6"].map((position) => [position, randomUUID()]));
@@ -30,7 +31,7 @@ describe("undoing the point that ended an uploaded match", () => {
     device = await suite.device();
     db = device.db as unknown as VolleyballDatabase;
     await device.signIn();
-    await device.openMatch(suite.matchId());
+    await device.scoreMatch(suite.matchId());
     set = (await device.startSet(suite.matchId(), {
       home_score: 24,
       away_score: 23,
@@ -107,5 +108,20 @@ describe("undoing the point that ended an uploaded match", () => {
     await command.undo();
     await expectMatchBackInProgress();
     expect(suite.server().rows("player_stats", (row) => row.id === stat.id && !row._deleted)).toEqual([]);
+  });
+
+  it("undone, the answer lost as the app closes, then won again: the match stays won", async () => {
+    const final = finalPoint();
+    await endMatch(final);
+    suite.server().loseNextResponse("matches");
+    await final.undo();
+    await waitFor(() => suite.server().row("matches", suite.matchId())!.status === "live", { message: "the undo on the server" });
+    await device.manager.destroy();
+    await finalPoint().execute();
+    await device.restart();
+    await device.signIn();
+    await device.settle(suite.matchId());
+    expect(suite.server().row("matches", suite.matchId())).toMatchObject({ status: "completed", home_score: 1 });
+    await expectServerEqualsDevice(device, suite.matchId());
   });
 });

@@ -33,8 +33,7 @@ import {
   CreateEventPayload,
   EVENT_TYPE_LABELS,
 } from "@/lib/types/events";
-import { TeamMember, Substitution } from "@/lib/types";
-import type { VolleyballDatabase } from "@/lib/rxdb/database";
+import type { Event, TeamMember, Substitution } from "@/lib/types";
 import { PlayerPosition } from "@/lib/enums";
 
 // Base schema for all events
@@ -142,8 +141,9 @@ interface EventFormProps {
   currentAwayScore?: number;
   currentPointNumber?: number;
   currentLineup?: Record<string, string>;
-  db: VolleyballDatabase | null;
   onSubstitutionRecorded?: (substitution: Substitution) => Promise<void>;
+  /** Records any other event; false when it was not recorded and the person was already told why. */
+  onEventRecorded: (event: Event) => Promise<boolean>;
   onAddLatePlayer?: () => Promise<TeamMember | null>;
   onSuccess?: () => void;
   onCancel?: () => void;
@@ -160,8 +160,8 @@ export function EventForm({
   currentAwayScore,
   currentPointNumber,
   currentLineup,
-  db,
   onSubstitutionRecorded,
+  onEventRecorded,
   onAddLatePlayer,
   onSuccess,
   onCancel,
@@ -230,15 +230,6 @@ export function EventForm({
   });
 
   const onSubmit = async (values: EventFormValues) => {
-    if (!db) {
-      toast({
-        variant: "destructive",
-        title: t("toast.error"),
-        description: t("live.databaseNotAvailable"),
-      });
-      return;
-    }
-
     try {
       // Handle substitution via SubstitutionCommand
       if (values.event_type === "substitution") {
@@ -285,7 +276,7 @@ export function EventForm({
         return;
       }
 
-      // For all other event types, write directly to RxDB
+      // All other event types change nothing on screen: recorded as they are
       const timestamp = new Date().toISOString();
 
       // Extract player_id for events that have it
@@ -294,7 +285,7 @@ export function EventForm({
         player_id = (values as Extract<EventFormValues, { event_type: "injury" }>).player_id;
       }
 
-      const event = {
+      const event: Event = {
         id: uuid(),
         match_id: matchId,
         set_id: setId,
@@ -311,7 +302,7 @@ export function EventForm({
         updated_at: timestamp,
       };
 
-      await db.events.insert(event);
+      if (!(await onEventRecorded(event))) return;
 
       toast({
         title: t("events.eventCreated"),

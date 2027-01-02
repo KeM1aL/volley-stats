@@ -234,7 +234,6 @@
     "syncWarningDesc": "Es posible que algunos datos no estén completamente sincronizados. ¿Continuar de todas formas?",
     "failedLoadMatchData": "Error al cargar datos del partido",
     "failedCompleteSetSetup": "Error al completar la configuración del set",
-    "databaseNotAvailable": "Base de datos no disponible",
     "cannotRecordSubstitution": "No se puede registrar sustitución sin un set activo",
     "substitutionHandlerNotAvailable": "Manejador de sustitución no disponible",
     "failedRecordSubstitution": "Error al registrar sustitución",
