@@ -8,7 +8,7 @@ import { aScorePoint } from "../helpers/fixtures";
 import { OtherDevice } from "../helpers/other-device";
 import { expectServerEqualsDevice } from "../helpers/test-device";
 import { waitFor } from "../helpers/wait";
-import { setupTwoScores } from "./two-scores-helpers";
+import { CLAIM, setupTwoScores } from "./two-scores-helpers";
 
 /** Closing and resuming a match follow the rules of two scores: nothing lost, mixed or stuck, nobody asked for nothing. */
 describe("a match closed before its end, and another device", () => {
@@ -103,6 +103,20 @@ describe("a match closed before its end, and another device", () => {
         scores: { here: { status: "live" }, server: { status: "interrupted" } },
       });
       expect(await t.keep(side)).toEqual({ kind: "kept" });
+    });
+
+    it("closed there as scoring was taken to keep this score: nothing is replaced, and they are shown again", async () => {
+      await t.twoScores([5], [3]);
+      const { seen } = await t.read();
+      t.server.hang(CLAIM);
+      const keeping = t.d.manager.keepScore(t.matchId, "here", seen);
+      await waitFor(() => t.server.hungCount > 0, { message: "scoring asked for" });
+      t.server.editAsWebsite("matches", t.matchId, { status: "completed" });
+      t.server.releaseHung();
+      expect(await keeping).toMatchObject({ kind: "changed", scores: { server: { status: "interrupted" } } });
+      expect(serverStatus()).toBe("completed");
+      expect(await t.keep("here")).toEqual({ kind: "kept" });
+      await waitFor(() => serverStatus() === "live", { message: "this score, in progress" });
     });
 
     it("the match edited there, its score the same: the choice goes through", async () => {
