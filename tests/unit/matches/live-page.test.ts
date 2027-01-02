@@ -331,6 +331,42 @@ describe("the live page and an interrupted match", () => {
     await staysInterrupted();
   });
 
+  it.each([
+    ["another device scores it", "taken"],
+    ["the server doesn't answer", "offline"],
+  ])("closed elsewhere while this page opens it and asks because %s: shown closed, with no question left", async (_why, kind) => {
+    await twoNil("live");
+    suite.server().setScorer(suite.matchId(), scoredElsewhere);
+    suite.server().editAsWebsite("matches", suite.matchId(), { status: "completed" });
+    // The question is asked on the copy in progress; the closed one is downloaded before the page shows it.
+    suite.server().hang("rpc:get_match_scorer");
+    mounted = await mount(createElement(LivePage));
+    await waitFor(async () => suite.server().hungCount > 0 && (await localMatch()).status === "completed", { intervalMs: 5 });
+    if (kind === "taken") suite.server().releaseHung();
+    await appears("interrupted");
+    suite.server().releaseHung();
+    await holdsFor(async () => !shown.get("claimDialog")?.prompt, 600, "no question");
+    await staysInterrupted();
+  });
+
+  it("closed elsewhere with the question still on screen: it goes, and nothing is reopened", async () => {
+    await twoNil("live");
+    suite.server().setScorer(suite.matchId(), scoredElsewhere);
+    await open("syncBadge");
+    await asked();
+    const { onConfirm } = shown.get("claimDialog")!;
+    suite.server().editAsWebsite("matches", suite.matchId(), { status: "completed" });
+    await device.manager.syncMatch(suite.matchId());
+    await waitFor(async () => (await localMatch()).status === "completed", { message: "downloaded" });
+    device.manager.settled$.next({ matchId: suite.matchId(), rewritten: true });
+    await appears("interrupted");
+    expect(shown.get("claimDialog")!.prompt).toBeNull();
+    onConfirm(); // pressed just before it went
+    await waitFor(async () => (await claim()) === "held", { message: "scoring taken over" });
+    await device.settle(suite.matchId());
+    await staysInterrupted();
+  });
+
   /** This device scored without network while the other one recorded a set: a person has to choose. */
   async function twoScores() {
     await device.manager.claimMatch(suite.matchId());

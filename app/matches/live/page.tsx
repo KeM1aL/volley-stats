@@ -261,6 +261,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     []
   );
 
+  // Whether the claim prompt, if there is one, comes from the Resume button.
+  const resumeAsked = useRef(false);
+
   const teamId = searchParams.get("team");
 
   /**
@@ -298,6 +301,13 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     setTeamPlayers(players);
     setTeamPlayerById(new Map(players.map((player) => [player.id, player])));
     setMatchState({ ...state, match: { ...match, match_formats: formatDoc.toMutableJSON() as MatchFormat } });
+
+    if (match.status !== "completed") resumeAsked.current = false;
+    else if (!resumeAsked.current) {
+      // Ended elsewhere since the prompt was opened: nothing to ask any more, and a late answer has nothing to change.
+      latestLoad.current += 1;
+      setClaimPrompt(null);
+    }
   }, [db, matchId, teamId]);
 
   // One at a time: the last one asked for reads last, so an older reading never replaces a newer one on screen.
@@ -759,6 +769,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     // Recorded beside the other score, like any action, until a person chooses.
     if (twoScores) return reopenMatch(isCurrent);
     setResuming(true);
+    resumeAsked.current = true;
     try {
       await ensureScorerClaim(SERVER_CHECK_BUDGET_MS, isCurrent, () => reopenMatch(isCurrent));
     } finally {
@@ -770,16 +781,18 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const cancelClaim = () => {
     if (!interrupted) return router.push(routes.matches());
     latestLoad.current += 1;
+    resumeAsked.current = false;
     setClaimPrompt(null);
   };
 
-  /** The claim prompt answered yes. On a closed match, the Resume button opened it: goes on with that. */
+  /** The claim prompt answered yes: goes on with the Resume button when it opened the prompt. */
   const confirmClaim = async () => {
+    const reopens = resumeAsked.current;
     // The answer given here is the one that counts, not a late one of the server.
-    if (interrupted) latestLoad.current += 1;
+    if (reopens) latestLoad.current += 1;
     const load = latestLoad.current;
     const isOurs = await (claimPrompt?.kind === "taken" ? takeScoring() : scoreOffline());
-    if (isOurs && interrupted) await reopenMatch(() => latestLoad.current === load);
+    if (isOurs && reopens) await reopenMatch(() => latestLoad.current === load);
   };
 
   const handleUndo = async () => {

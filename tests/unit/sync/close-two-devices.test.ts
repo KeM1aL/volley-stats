@@ -93,6 +93,24 @@ describe("a match closed before its end, and another device", () => {
         scores: { here: { status: "interrupted" } },
       });
     });
+
+    it.each(["here", "server"] as const)("closed there after the person looked at both scores, keeping %s: they are shown again", async (side) => {
+      await t.twoScores([5], [3]);
+      const { seen } = await t.read();
+      t.server.editAsWebsite("matches", t.matchId, { status: "completed" });
+      expect(await t.d.manager.keepScore(t.matchId, side, seen)).toMatchObject({
+        kind: "changed",
+        scores: { here: { status: "live" }, server: { status: "interrupted" } },
+      });
+      expect(await t.keep(side)).toEqual({ kind: "kept" });
+    });
+
+    it("the match edited there, its score the same: the choice goes through", async () => {
+      await t.twoScores([5], [3]);
+      const { seen } = await t.read();
+      t.server.editAsWebsite("matches", t.matchId, { location: "Another gym" });
+      expect(await t.d.manager.keepScore(t.matchId, "server", seen)).toEqual({ kind: "kept" });
+    });
   });
 
   describe("closing without network while the other device scores", () => {

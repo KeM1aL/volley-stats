@@ -140,14 +140,18 @@ export async function hasUnsent(db: LocalDatabase, pending: PendingChanges, matc
   return entries.some((entry) => !loose.has(entry.doc_id));
 }
 
-/** Names the two scores as they are shown: every row and its version, but not the match row, which a claim changes. */
+/**
+ * Names the two scores as they are shown: every row and its version. Of the server's match row, which a claim changes,
+ * only how the match stands.
+ */
 export function shownScores(server: ServerRecord, { rows, entries }: LocalRecord): Promise<string> {
+  const standing = server.rows.matches.map((match) => `${match.status}/${match.home_score}/${match.away_score}`);
   const lines = entries.map((entry) => `unsent/${entry.id}/${entry.doc_updated_at}`);
   for (const table of MATCH_COLLECTIONS) {
     if (table === "matches") continue;
     for (const row of rows[table]) if (!isLooseEvent(table, row)) lines.push(`${table}/${row.id}/${row._rev}`);
   }
-  return nativeSha256([server.version, ...lines.sort()].join("\n"));
+  return nativeSha256([server.version, ...standing, ...lines.sort()].join("\n"));
 }
 
 /** Whether the server has this row as it is here, or removed like here. */
