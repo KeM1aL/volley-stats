@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { boundedFetch, SERVER_SILENCE_LIMIT_MS } from "@/lib/platform/supabase-fetch";
+import { boundedFetch, SERVER_SILENCE_LIMIT_MS, SLOWEST_UPLOAD_CHARS_PER_MS } from "@/lib/platform/supabase-fetch";
 
 const SERVER = "https://project.supabase.co";
 const REFRESH_URL = `${SERVER}/auth/v1/token?grant_type=refresh_token`;
@@ -53,6 +53,17 @@ describe("boundedFetch", () => {
     await vi.advanceTimersByTimeAsync(10 * SERVER_SILENCE_LIMIT_MS);
     expect(outcome.error).toBeUndefined();
     expect(fetchMock).toHaveBeenCalledWith(url, init);
+  });
+
+  it("leaves a large request the time to be sent", async () => {
+    const body = "x".repeat(100_000);
+    const outcome = outcomeOf(
+      boundedFetch(`${SERVER}/rest/v1/score_points`, { method: "POST", headers: { "x-device-id": "device-a" }, body })
+    );
+    await vi.advanceTimersByTimeAsync(SERVER_SILENCE_LIMIT_MS + 1000);
+    expect(outcome.error).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(body.length / SLOWEST_UPLOAD_CHARS_PER_MS);
+    expect(outcome.error).toBe("AbortError");
   });
 
   it("stops counting once the server has answered", async () => {

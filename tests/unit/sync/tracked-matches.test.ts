@@ -35,6 +35,54 @@ describe("tracked matches", () => {
     expect(await tracked.entry("m1")).toMatchObject({ userId: "user-2", claim: null });
   });
 
+  it("says that another record replaced this one until scoring is held again", async () => {
+    await tracked.track("m1", "user-1");
+    await tracked.setClaim("m1", "held");
+    await tracked.recordReplaced("m1");
+    await tracked.recordedWithoutServer("m1");
+    // Settled in several steps, after the pull saw the points go.
+    await tracked.setClaim("m1", "settling");
+    await tracked.setClaim("m1", "lost");
+    expect(await tracked.entry("m1")).toMatchObject({ claim: "lost", replaced: true });
+    await tracked.setClaim("m1", "held");
+    expect(await tracked.entry("m1")).not.toHaveProperty("replaced");
+    await tracked.recordReplaced("m1", (entry) => entry.claim === "lost");
+    expect(await tracked.entry("m1"), "an answer that comes after scoring was taken back").not.toHaveProperty("replaced");
+  });
+
+  it("says who scored the other score until one is kept", async () => {
+    const holder = { deviceId: "device-b", userId: null, name: "Sam", deviceLabel: "iPad", claimedAt: null, lastActivityAt: null };
+    await tracked.track("m1", "user-1");
+    await tracked.setClaim("m1", "two-scores", holder);
+    await tracked.recordedWithoutServer("m1", [null, "held"]);
+    expect(await tracked.entry("m1")).toMatchObject({ claim: "two-scores", lostTo: { name: "Sam" } });
+    await tracked.setClaim("m1", "held");
+    expect((await tracked.entry("m1"))?.lostTo).toBeNull();
+  });
+
+  it("writes nothing, so wakes nobody, when nothing changes", async () => {
+    await tracked.track("m1", "user-1");
+    await tracked.setClaim("m1", "held");
+    let writes = -1;
+    const watching = tracked.get$().subscribe(() => (writes += 1));
+    await tracked.setClaim("m1", "held");
+    await tracked.remove("m2");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    watching.unsubscribe();
+    expect(writes).toBe(0);
+  });
+
+  it("removes a match only if what the caller saw of it still holds", async () => {
+    await tracked.track("m1", "user-1", "2020-01-01T00:00:00.000Z");
+    const isOld = (entry: { lastOpenedAt: string }) => entry.lastOpenedAt < "2021";
+    await tracked.track("m1", "user-1");
+    await tracked.remove("m1", isOld);
+    expect(await tracked.entry("m1")).not.toBeNull();
+    await tracked.track("m1", "user-1", "2020-01-01T00:00:00.000Z");
+    await tracked.remove("m1", isOld);
+    expect(await tracked.entry("m1")).toBeNull();
+  });
+
   it("removes a match", async () => {
     await tracked.track("m1", "user-1");
     await tracked.remove("m1");

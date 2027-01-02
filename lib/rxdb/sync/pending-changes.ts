@@ -1,9 +1,13 @@
-import { toTypedRxJsonSchema, type RxCollection, type RxDatabase, type RxDocumentData } from "rxdb";
+import { toTypedRxJsonSchema, type BulkWriteRow, type RxCollection, type RxDatabase, type RxDocumentData, type WithDeleted } from "rxdb";
 import { filter, firstValueFrom, map, of, timeout, type Observable } from "rxjs";
-import type { ClassifiedError } from "./errors";
+import { storedRows } from "../stored-rows";
+import { docsEqual } from "./conflict-handler";
+import { WriteRefusedError, type ClassifiedError } from "./errors";
+import { toDocState } from "./replication-meta";
 import { isoToMicros } from "./timestamps";
 import { MATCH_COLLECTIONS, type MatchCollectionName } from "./types";
 
+/** `superseded` is only left by older versions of the app: such an entry becomes pending again when the app starts. */
 export type PendingStatus = "pending" | "rejected" | "superseded";
 
 /** One row changed on this device that the server doesn't have yet (or refused). */
@@ -77,7 +81,7 @@ export interface ParentRef {
 export type ParentStatus =
   | { kind: "none" }
   | { kind: "pending"; refs: ParentRef[] }
-  | { kind: "rejected" | "superseded"; ref: ParentRef };
+  | { kind: "rejected"; ref: ParentRef };
 
 /** A pending entry this old whose version never reached the local row comes from a write that failed. */
 export const SETTLE_GRACE_MS = 30_000;
@@ -98,16 +102,73 @@ function toSelector({ matchId, tables, statuses }: PendingFilter): Record<string
   return selector;
 }
 
+/** A new entry, pending unless `patch` says otherwise. */
+const newEntry = (table: MatchCollectionName, doc: PendingDoc, now: string, patch: Partial<PendingChange> = {}): PendingChange => ({
+  id: pendingId(table, doc.id),
+  table_name: table,
+  doc_id: doc.id,
+  match_id: matchIdOf(table, doc),
+  status: "pending",
+  attempts: 0,
+  error_code: null,
+  error_params: null,
+  never_uploaded: false,
+  is_insert: false,
+  doc_updated_at: doc.updated_at ?? now,
+  created_at: now,
+  updated_at: now,
+  ...patch,
+});
+
 export class PendingChanges {
+  /** Whether this device may write the match now. Set by the SyncManager, which knows who scores it. */
+  mayWrite: (matchId: string) => Promise<boolean> = async () => true;
+
   constructor(
     readonly collection: RxCollection<PendingChange>,
     private readonly now: () => string = () => new Date().toISOString()
   ) {}
 
-  /** Called by the collection hooks before a row is written on this device. */
-  async markPending(table: MatchCollectionName, doc: PendingDoc, opts: { insert: boolean } = { insert: false }): Promise<void> {
+  /**
+   * Called by the collection hooks before a row is written on this device: marks it pending, or throws
+   * WriteRefusedError when this device may not write the match, which cancels the write. Checked again once marked:
+   * a loss of scoring looks for entries after it is noted, so it either sees this one or is seen here.
+   */
+  async beforeWrite(table: MatchCollectionName, doc: PendingDoc, opts: { insert: boolean } = { insert: false }): Promise<void> {
+    const matchId = matchIdOf(table, doc);
+    if (!(await this.mayWrite(matchId))) throw new WriteRefusedError("scoring-moved");
+    const previous = await this.markPending(table, doc, opts);
+    if (await this.mayWrite(matchId)) return;
+    await this.unmark(table, doc.id, previous);
+    throw new WriteRefusedError("scoring-moved");
+  }
+
+  /** Puts the entry of a write that didn't happen back as it was. */
+  private async unmark(table: MatchCollectionName, docId: string, previous: PendingChange | null): Promise<void> {
+    const entry = await this.collection.findOne(pendingId(table, docId)).exec();
+    if (!previous) {
+      await entry?.remove();
+      return;
+    }
+    const { status, error_code, error_params, attempts, is_insert, doc_updated_at } = previous;
+    await entry?.incrementalModify((data) => ({
+      ...data,
+      status,
+      error_code,
+      error_params,
+      attempts,
+      is_insert,
+      doc_updated_at,
+    }));
+  }
+
+  /** The row has a version the server doesn't have yet. Returns its entry from before, if any. */
+  async markPending(
+    table: MatchCollectionName,
+    doc: PendingDoc,
+    opts: { insert: boolean } = { insert: false }
+  ): Promise<PendingChange | null> {
     const existing = await this.get(table, doc.id);
-    if (existing?.status === "superseded") return;
     await this.write(table, doc, {
       status: "pending",
       attempts: 0,
@@ -117,6 +178,7 @@ export class PendingChanges {
       is_insert: opts.insert || existing?.is_insert === true || existing?.never_uploaded === true,
       doc_updated_at: doc.updated_at ?? this.now(),
     });
+    return existing;
   }
 
   /**
@@ -131,23 +193,7 @@ export class PendingChanges {
       const now = this.now();
       const entries: PendingChange[] = [];
       for (const { table, doc } of chunk) {
-        const id = pendingId(table, doc.id);
-        if (existing.has(id)) continue;
-        entries.push({
-          id,
-          table_name: table,
-          doc_id: doc.id,
-          match_id: matchIdOf(table, doc),
-          status: "pending",
-          attempts: 0,
-          error_code: null,
-          error_params: null,
-          never_uploaded: false,
-          is_insert: false,
-          doc_updated_at: doc.updated_at ?? now,
-          created_at: now,
-          updated_at: now,
-        });
+        if (!existing.has(pendingId(table, doc.id))) entries.push(newEntry(table, doc, now));
       }
       if (entries.length === 0) continue;
       const { error } = await this.collection.bulkInsert(entries);
@@ -159,13 +205,15 @@ export class PendingChanges {
   }
 
   /**
-   * A replication reported the row as uploaded. An older version than the one marked leaves the
-   * entry pending, but the row now exists on the server: it no longer holds children back.
+   * A replication reported the row as uploaded. Another version than the one stored, or than the one marked (its write
+   * may not have landed yet), leaves the entry pending, but the row now exists on the server: it no longer holds
+   * children back. Never "an older one": this device's clock may have been set back in between.
    */
   async onSent(table: MatchCollectionName, doc: PendingDoc): Promise<void> {
     const entry = await this.collection.findOne(pendingId(table, doc.id)).exec();
     if (!entry || entry.status !== "pending") return;
-    if ((isoToMicros(doc.updated_at) ?? 0) >= (isoToMicros(entry.doc_updated_at) ?? 0)) {
+    const [stored] = await this.collection.database.collections[table].storageInstance.findDocumentsById([doc.id], true);
+    if (stored && docsEqual(toDocState(stored), doc) && isoToMicros(doc.updated_at) === isoToMicros(entry.doc_updated_at)) {
       await entry.remove();
       return;
     }
@@ -189,26 +237,26 @@ export class PendingChanges {
     });
   }
 
-  async supersede(table: MatchCollectionName, doc: PendingDoc): Promise<void> {
-    await this.write(table, doc, { status: "superseded", error_code: "scorer_mismatch", error_params: null });
+  /**
+   * What older versions of the app put aside when another device took scoring is unsent work like any other. Returns
+   * whether there was some.
+   */
+  async reviveSuperseded(matchId: string): Promise<boolean> {
+    const docs = await this.collection.find({ selector: toSelector({ matchId, statuses: ["superseded"] }) }).exec();
+    const patch = { status: "pending" as const, attempts: 0, error_code: null, error_params: null, updated_at: this.now() };
+    await Promise.all(docs.map((doc) => doc.incrementalPatch(patch)));
+    return docs.length > 0;
   }
 
-  /** Another device took over the match: nothing unsent from this device will upload. */
-  async supersedeMatch(matchId: string): Promise<void> {
-    const docs = await this.collection
-      .find({ selector: { match_id: matchId, status: { $in: ["pending", "rejected"] } } })
-      .exec();
-    await Promise.all(
-      docs.map((doc) =>
-        doc.incrementalPatch({ status: "superseded", error_code: "scorer_mismatch", error_params: null, updated_at: this.now() })
-      )
-    );
+  /** The server doesn't have the rows of these entries: they are inserted when they are sent. */
+  async markNeverUploaded(ids: string[]): Promise<void> {
+    const docs = await this.collection.findByIds(ids).exec();
+    await Promise.all([...docs.values()].map((doc) => doc.incrementalPatch({ never_uploaded: true })));
   }
 
   /** Counts a failure that connectivity can't explain; returns the attempts so far. */
   async recordAttempt(table: MatchCollectionName, doc: PendingDoc): Promise<number> {
     const existing = await this.get(table, doc.id);
-    if (existing?.status === "superseded") return existing.attempts;
     const attempts = (existing?.attempts ?? 0) + 1;
     await this.write(table, doc, { status: existing?.status === "rejected" ? "rejected" : "pending", attempts });
     return attempts;
@@ -225,9 +273,7 @@ export class PendingChanges {
 
   /**
    * Whether these parents block a child row. Only rows the server doesn't have
-   * yet block: an unsent insert, or a rejected or superseded insert. A pending, rejected or
-   * superseded update of an uploaded parent doesn't (when the match's claim is lost, the claim
-   * check supersedes every row of the match anyway).
+   * yet block: an unsent or a rejected insert. A pending or rejected update of an uploaded parent doesn't.
    */
   async parentStatus(refs: ParentRef[]): Promise<ParentStatus> {
     if (refs.length === 0) return { kind: "none" };
@@ -235,8 +281,6 @@ export class PendingChanges {
     const entries = [...found.values()].map((doc) => doc.toJSON() as PendingChange);
     const toRef = (entry: PendingChange): ParentRef => ({ table: entry.table_name, docId: entry.doc_id });
     const notOnServer = (entry: PendingChange) => entry.is_insert || entry.never_uploaded;
-    const superseded = entries.find((entry) => entry.status === "superseded" && notOnServer(entry));
-    if (superseded) return { kind: "superseded", ref: toRef(superseded) };
     const rejected = entries.find((entry) => entry.status === "rejected" && notOnServer(entry));
     if (rejected) return { kind: "rejected", ref: toRef(rejected) };
     const inserts = entries.filter((entry) => entry.status === "pending" && entry.is_insert);
@@ -256,52 +300,54 @@ export class PendingChanges {
   }
 
   /**
-   * Called once the table's replication for the match is idle and in sync: removes the `pending`
-   * entries marked before `before` whose version is settled. That is when the local row (live or
-   * removed) has the marked version, so the replication has pushed it, or a later one written by
-   * the replication (the server's version won a conflict); or when the entry is older than
-   * SETTLE_GRACE_MS (its write failed after the hook marked it). An entry whose write hasn't landed
-   * yet (the hook runs before the write) is kept.
+   * Called once the table's replication for the match is idle and in sync: removes the `pending` entries whose row
+   * (live or removed) is stored as the replication noted it of the server (`noted`). Contents tell, never a time of this
+   * device, whose clock may have been moved: a row that differs is unsent, however old its entry.
    *
-   * Returns in how many ms the oldest kept entry passes SETTLE_GRACE_MS (null: none kept). The caller
-   * checks again then: a write lost when the app was closed leaves an entry that nothing else clears
-   * once the rest of the match is uploaded.
+   * An entry marked for another version than the one stored is kept for SETTLE_GRACE_MS: its write may be on its way
+   * (the hook runs before the write). After that the write failed, or the server's version took the row's place.
+   *
+   * Returns in how many ms the first of those passes the grace (null: none kept for it). The caller checks again then:
+   * a write lost when the app was closed leaves an entry that nothing else clears once the rest of the match is uploaded.
    */
-  async clearSettled(db: RxDatabase<any>, matchId: string, table: MatchCollectionName, before: string): Promise<number | null> {
-    const entries = await this.collection
-      .find({ selector: { match_id: matchId, table_name: table, status: "pending", updated_at: { $lt: before } } })
-      .exec();
+  async clearSettled(
+    db: RxDatabase<any>,
+    matchId: string,
+    table: MatchCollectionName,
+    noted: (docIds: string[]) => Promise<Map<string, WithDeleted<any>>>
+  ): Promise<number | null> {
+    const entries = await this.collection.find({ selector: { match_id: matchId, table_name: table, status: "pending" } }).exec();
     if (entries.length === 0) return null;
-    const collection = db.collections[table] as RxCollection<any>;
-    const primaryPath = collection.schema.primaryPath as string;
-    const local = new Map(
-      (await collection.storageInstance.findDocumentsById(entries.map((entry) => entry.doc_id), true)).map((doc) => [
-        doc[primaryPath] as string,
-        doc,
-      ])
-    );
+    const ids = entries.map((entry) => entry.doc_id);
+    const rows: RxDocumentData<any>[] = await db.collections[table].storageInstance.findDocumentsById(ids, true);
+    const local = new Map(rows.map((row) => [row.id as string, row]));
+    const onServer = await noted(ids);
     const now = Date.parse(this.now());
-    const failedBefore = now - SETTLE_GRACE_MS;
-    const settled = entries.filter((entry) => {
-      if (Date.parse(entry.updated_at) < failedBefore) return true;
-      const doc = local.get(entry.doc_id);
-      if (!doc) return false;
-      const written = isoToMicros(doc.updated_at) ?? 0;
-      const marked = isoToMicros(entry.doc_updated_at) ?? 0;
-      return written === marked || (written > marked && !doc._deleted);
-    });
+    const settled: typeof entries = [];
+    const graceEnds: number[] = [];
+    for (const entry of entries) {
+      const row = local.get(entry.doc_id);
+      if (row && !docsEqual(toDocState(row), onServer.get(entry.doc_id))) continue;
+      const hasLanded = row && isoToMicros(row.updated_at) === isoToMicros(entry.doc_updated_at);
+      const graceEndsIn = Date.parse(entry.updated_at) + SETTLE_GRACE_MS - now;
+      // Marked later than now, by more than the grace: the clock was set back since.
+      const isRecent = graceEndsIn >= 0 && graceEndsIn <= 2 * SETTLE_GRACE_MS;
+      if (hasLanded || !isRecent) settled.push(entry);
+      else graceEnds.push(graceEndsIn);
+    }
     // An entry marked again meanwhile no longer matches its read revision: bulkRemove leaves it.
     if (settled.length > 0) await this.collection.bulkRemove(settled);
-    const graceEnds = entries
-      .filter((entry) => !settled.includes(entry))
-      .map((entry) => Date.parse(entry.updated_at) + SETTLE_GRACE_MS)
-      .filter(Number.isFinite);
-    return graceEnds.length > 0 ? Math.max(0, Math.min(...graceEnds) - now) : null;
+    return graceEnds.length > 0 ? Math.min(...graceEnds) : null;
   }
 
   async list(filter: PendingFilter = {}): Promise<PendingChange[]> {
     const docs = await this.collection.find({ selector: toSelector(filter) }).exec();
     return docs.map((doc) => doc.toJSON() as PendingChange);
+  }
+
+  /** Every entry of the match, read from storage like `withStatus`. */
+  ofMatch(matchId: string): Promise<RxDocumentData<PendingChange>[]> {
+    return storedRows(this.collection, { match_id: matchId });
   }
 
   /**
@@ -313,6 +359,13 @@ export class PendingChanges {
     if (ids.length === 0) return [];
     const stored = await this.collection.storageInstance.findDocumentsById(ids, false);
     return stored.filter((entry) => entry.status === status);
+  }
+
+  /** Which of these rows have an entry (with this status), read from storage like `withStatus`. */
+  async listedAmong(table: MatchCollectionName, docIds: string[], status?: PendingStatus): Promise<Set<string>> {
+    const ids = docIds.map((docId) => pendingId(table, docId));
+    const entries = status ? await this.withStatus(ids, status) : await this.collection.storageInstance.findDocumentsById(ids, false);
+    return new Set(entries.map((entry) => entry.doc_id));
   }
 
   /**
@@ -330,6 +383,27 @@ export class PendingChanges {
     return new Set(entries.map((entry) => entry.id).filter((id) => !failed.has(id)));
   }
 
+  /**
+   * The server has all these rows, in these versions (`updated_at` by entry id): the bulk form of `onSent`. The entry
+   * of a row edited since then stays, but the row exists on the server now. One storage write; an entry written
+   * meanwhile is left as it is.
+   */
+  async uploadedTogether(versions: ReadonlyMap<string, string>): Promise<void> {
+    const entries = await this.collection.storageInstance.findDocumentsById([...versions.keys()], false);
+    if (entries.length === 0) return;
+    const now = this.now();
+    const rows: BulkWriteRow<PendingChange>[] = entries.map((previous) => {
+      const sent = isoToMicros(versions.get(previous.id)) === isoToMicros(previous.doc_updated_at);
+      const document = sent
+        ? { ...previous, _deleted: true }
+        : { ...previous, status: "pending" as const, is_insert: false, never_uploaded: false, updated_at: now };
+      return { previous, document };
+    });
+    const { error } = await this.collection.storageInstance.bulkWrite(rows, "sync-uploaded-together");
+    const failed = error.find((writeError) => writeError.status !== 409);
+    if (failed) throw new Error(`could not write ${error.length} pending entries (status ${failed.status})`);
+  }
+
   count(filter: PendingFilter = {}): Promise<number> {
     return this.collection.count({ selector: toSelector(filter) }).exec();
   }
@@ -343,11 +417,10 @@ export class PendingChanges {
   }
 
   /**
-   * Re-queues rejected rows: bumping updated_at runs the hooks, which mark them pending.
+   * Re-queues rejected rows, removed ones included.
    * Parents go first: a child queued while its rejected parent still waits would be
-   * rejected again at once as `parent_rejected`. A rejected removal is written again as a
-   * new revision of the deleted row. An entry whose row is gone from this device entirely (neither
-   * live nor removed) is dropped with a warning: there is nothing left to upload.
+   * rejected again at once as `parent_rejected`. An entry whose row is gone from this device entirely
+   * (neither live nor removed) is dropped with a warning: there is nothing left to upload.
    */
   async retryRejected(db: RxDatabase<any>, matchId?: string): Promise<number> {
     const entries = (await this.collection.find({ selector: toSelector({ matchId, statuses: ["rejected"] }) }).exec()).sort(
@@ -356,17 +429,11 @@ export class PendingChanges {
     let retried = 0;
     for (const entry of entries) {
       const collection = db.collections[entry.table_name];
-      const doc = await collection.findOne(entry.doc_id).exec();
-      if (doc) {
-        await doc.incrementalPatch({ updated_at: this.now() });
-        retried += 1;
-        continue;
-      }
       const [stored] = await collection.storageInstance.findDocumentsById([entry.doc_id], true);
       if (!stored) {
         console.warn(`[sync] ${entry.table_name} ${entry.doc_id}: the rejected row is gone from this device, dropping its entry`);
         await this.collection.bulkRemove([entry]);
-      } else if (await this.retryRemoval(collection, entry.toJSON() as PendingChange, stored)) {
+      } else if (await this.retryRow(collection, entry.toJSON() as PendingChange, stored)) {
         retried += 1;
       }
     }
@@ -374,20 +441,18 @@ export class PendingChanges {
   }
 
   /**
-   * Writes a new revision of a row removed on this device, so the replication pushes the
-   * removal again. RxDB documents can't be edited once deleted, so this goes through the
-   * storage instance (which sets `_rev` and `_meta`, as `bulkRemove` does) and bypasses the
-   * hooks: the entry is marked pending here.
+   * Writes a new revision of the row, so the replication pushes it again. Through the storage instance (which sets
+   * `_rev` and `_meta`, as `bulkRemove` does): RxDB documents can't be edited once deleted, and nothing new is
+   * recorded, so the hooks' rule on who may write doesn't apply. The entry is marked pending here.
    */
-  private async retryRemoval(
+  private async retryRow(
     collection: RxCollection<any>,
     entry: PendingChange,
     previous: RxDocumentData<any>
   ): Promise<boolean> {
-    if (!previous._deleted) return false;
     const document = { ...previous, updated_at: this.now() };
     await this.markPending(entry.table_name, document);
-    const result = await collection.storageInstance.bulkWrite([{ previous, document }], "sync-retry-removal");
+    const result = await collection.storageInstance.bulkWrite([{ previous, document }], "sync-retry");
     if (result.error.length === 0) return true;
     // Written meanwhile: put the entry back as it was, so the user can retry again.
     const { status, error_code, error_params, attempts, doc_updated_at } = entry;
@@ -398,33 +463,18 @@ export class PendingChanges {
   private async write(table: MatchCollectionName, doc: PendingDoc, patch: Partial<PendingChange>): Promise<void> {
     const id = pendingId(table, doc.id);
     const now = this.now();
-    // A superseded entry stays superseded: a push that was in flight when the match was lost
-    // must not turn it back into pending or rejected (its replication is stopped, nothing would clear it).
-    const apply = (data: PendingChange): PendingChange =>
-      data.status === "superseded" && patch.status !== "superseded" ? data : { ...data, ...patch, updated_at: now };
+    // An entry removed since it was read (its row was just uploaded) is made anew: patched, it would stay removed.
+    const apply = (data: WithDeleted<PendingChange>): WithDeleted<PendingChange> => {
+      if (data._deleted) return { ...newEntry(table, doc, now, patch), _deleted: false };
+      return { ...data, ...patch, updated_at: now };
+    };
     const existing = await this.collection.findOne(id).exec();
     if (existing) {
       await existing.incrementalModify(apply);
       return;
     }
-    const entry: PendingChange = {
-      id,
-      table_name: table,
-      doc_id: doc.id,
-      match_id: matchIdOf(table, doc),
-      status: "pending",
-      attempts: 0,
-      error_code: null,
-      error_params: null,
-      never_uploaded: false,
-      is_insert: false,
-      doc_updated_at: doc.updated_at ?? now,
-      created_at: now,
-      updated_at: now,
-      ...patch,
-    };
     try {
-      await this.collection.insert(entry);
+      await this.collection.insert(newEntry(table, doc, now, patch));
     } catch (error) {
       // Written concurrently by another hook call: patch that entry instead.
       const again = await this.collection.findOne(id).exec();
@@ -434,12 +484,12 @@ export class PendingChanges {
   }
 }
 
-/** Marks every local write of match data as pending. Replication writes bypass hooks. */
+/** Every local write of match data is checked and marked pending. Replication writes bypass hooks. */
 export function installPendingHooks(db: RxDatabase<any>, pending: PendingChanges): void {
   for (const table of MATCH_COLLECTIONS) {
     const collection = db.collections[table];
-    collection.preInsert((data: PendingDoc) => pending.markPending(table, data, { insert: true }), false);
-    collection.preSave((data: PendingDoc) => pending.markPending(table, data), false);
-    collection.preRemove((data: PendingDoc) => pending.markPending(table, data), false);
+    collection.preInsert((data: PendingDoc) => pending.beforeWrite(table, data, { insert: true }), false);
+    collection.preSave((data: PendingDoc) => pending.beforeWrite(table, data), false);
+    collection.preRemove((data: PendingDoc) => pending.beforeWrite(table, data), false);
   }
 }

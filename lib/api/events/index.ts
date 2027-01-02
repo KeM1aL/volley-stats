@@ -21,13 +21,16 @@ import {
  */
 export const createEventApi = (supabaseClient?: SupabaseClient) => {
   const dataStore = new SupabaseDataStore("events", supabaseClient);
+  /** A removed event stays in the table, marked. */
+  const readLive: typeof dataStore.getAll = (filters = [], sort, joins) =>
+    dataStore.getAll([...filters, { field: "_deleted", operator: "eq", value: false }], sort, joins);
 
   return {
     /**
      * Get all events with optional filters, sorting, and joins
      */
     getAll: async (filters?: Filter[], sort?: any[], joins?: string[]): Promise<Event[]> => {
-      const results = await dataStore.getAll(filters, sort, joins);
+      const results = await readLive(filters, sort, joins);
       return results as Event[];
     },
 
@@ -45,7 +48,7 @@ export const createEventApi = (supabaseClient?: SupabaseClient) => {
         }
       }
 
-      const results = await dataStore.getAll(
+      const results = await readLive(
         filters,
         [{ field: "timestamp", direction: "asc" }]
       );
@@ -66,7 +69,7 @@ export const createEventApi = (supabaseClient?: SupabaseClient) => {
         }
       }
 
-      const results = await dataStore.getAll(
+      const results = await readLive(
         filters,
         [{ field: "timestamp", direction: "asc" }]
       );
@@ -105,7 +108,7 @@ export const createEventApi = (supabaseClient?: SupabaseClient) => {
         apiFilters.push({ field: "timestamp", operator: "lte", value: filters.to_timestamp });
       }
 
-      const results = await dataStore.getAll(
+      const results = await readLive(
         apiFilters,
         [{ field: "timestamp", direction: "asc" }]
       );
@@ -303,7 +306,7 @@ export const createEventApi = (supabaseClient?: SupabaseClient) => {
         filters.push({ field: "set_id", operator: "eq", value: setId });
       }
 
-      const results = await dataStore.getAll(
+      const results = await readLive(
         filters,
         [{ field: "timestamp", direction: "asc" }]
       );

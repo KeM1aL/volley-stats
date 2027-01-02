@@ -1,4 +1,5 @@
-export type SyncErrorKind = "temporary" | "permanent" | "superseded";
+/** `other-scorer`: the server only takes the match's rows from another device. The row waits here. */
+export type SyncErrorKind = "temporary" | "permanent" | "other-scorer";
 export type SyncErrorCode =
   | "network"
   | "auth"
@@ -13,7 +14,10 @@ export type SyncErrorCode =
   | "reference_missing"
   | "deleted_on_server"
   | "parent_rejected"
-  | "too_many_attempts";
+  | "too_many_attempts"
+  | "too_slow"
+  | "not_stored"
+  | "server_outdated";
 
 export interface ClassifiedError {
   kind: SyncErrorKind;
@@ -43,7 +47,7 @@ export function classifyPushError(error: PostgrestLikeError, status: number): Cl
   const code = error.code ?? "";
   const message = error.message ?? "";
 
-  if (code === "P0001" && message === "scorer_mismatch") return { kind: "superseded", code: "scorer_mismatch" };
+  if (code === "P0001" && message === "scorer_mismatch") return { kind: "other-scorer", code: "scorer_mismatch" };
   if (code === "row_missing") return { kind: "permanent", code: "deleted_on_server" };
   if (code === "23503") {
     const table = referencedTable(error.details);
@@ -77,5 +81,17 @@ export class DiscardBlockedError extends Error {
   constructor(readonly reason: "other-tab" | "timeout") {
     super(reason === "other-tab" ? "another tab replicates the matches" : "the server could not be read in time");
     this.name = "DiscardBlockedError";
+  }
+}
+
+/**
+ * An action was not recorded, and nothing changed on this device: `scoring-moved` this device may not write the match
+ * now (another one scores it, or scoring was not obtained yet); `screen-behind` the screen shows an older score than
+ * the one stored here.
+ */
+export class WriteRefusedError extends Error {
+  constructor(readonly reason: "scoring-moved" | "screen-behind") {
+    super(reason === "scoring-moved" ? "this device may not write the match" : "the screen is behind the stored match");
+    this.name = "WriteRefusedError";
   }
 }

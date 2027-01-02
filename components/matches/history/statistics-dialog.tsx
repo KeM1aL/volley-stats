@@ -19,6 +19,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
+import { readLiveRows } from "@/lib/matches/live-rows";
 import { createClient } from "@/lib/supabase/client";
 import { Match, Set, ScorePoint, TeamMember } from "@/lib/types";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,21 +43,19 @@ export function StatisticsDialog({ match, onClose }: StatisticsDialogProps) {
       setIsLoading(true);
       const supabase = createClient();
 
-      const [setsResponse, pointsResponse, playersResponse] = await Promise.all([
-        supabase.from("sets").select("*").eq("match_id", match.id),
-        supabase.from("score_points").select("*").eq("match_id", match.id),
+      const [liveSets, livePoints, playersResponse] = await Promise.all([
+        readLiveRows(supabase, "sets", match.id, "set_number"),
+        readLiveRows(supabase, "score_points", match.id),
         supabase
           .from("team_members")
           .select("*")
           .in("team_id", [match.home_team_id, match.away_team_id]),
       ]);
 
-      if (setsResponse.error) throw setsResponse.error;
-      if (pointsResponse.error) throw pointsResponse.error;
       if (playersResponse.error) throw playersResponse.error;
 
-      setSets(setsResponse.data);
-      setPoints(pointsResponse.data);
+      setSets(liveSets as Set[]);
+      setPoints(livePoints as ScorePoint[]);
       setPlayers(playersResponse.data);
       setIsLoading(false);
     };

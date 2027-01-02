@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { docsEqual, matchConflictHandler } from "@/lib/rxdb/sync/conflict-handler";
+import { docsEqual, matchConflictHandler, matchRowConflictHandler } from "@/lib/rxdb/sync/conflict-handler";
 
 const base = {
   id: "s1",
@@ -83,4 +83,41 @@ describe("matchConflictHandler.resolve", () => {
     const local = { ...server, home_score: 9, updated_at: "2026-10-07T11:00:00.000Z" };
     expect(await matchConflictHandler.resolve({ newDocumentState: local, realMasterState: server }, "test")).toEqual(server);
   });
+});
+
+describe("matchRowConflictHandler", () => {
+  const known = { id: "m1", location: "Gym", status: "completed", home_score: 0, away_score: 0, home_available_players: ["p1"], away_available_players: ["q1"], _deleted: false };
+  const resolve = (mine: object, theirs: object) =>
+    matchRowConflictHandler.resolve(
+      { newDocumentState: { ...known, ...mine }, assumedMasterState: known, realMasterState: { ...known, ...theirs } } as any,
+      "test"
+    );
+
+  it("keeps what each side changed, and the players added late on both", async () => {
+    const merged = await resolve(
+      { home_score: 1, home_available_players: ["p1", "late-here"] },
+      { location: "Main gym", home_available_players: ["p1", "late-there"], away_available_players: ["q1", "q2"] }
+    );
+    expect(merged).toEqual({
+      ...known,
+      home_score: 1,
+      location: "Main gym",
+      home_available_players: ["p1", "late-there", "late-here"],
+      away_available_players: ["q1", "q2"],
+    });
+  });
+
+  it("takes the server's row when nothing was changed here", async () => {
+    expect(await resolve({}, { location: "Main gym" })).toEqual({ ...known, location: "Main gym" });
+  });
+
+  it.each([["status", "live"], ["home_score", 1], ["away_score", 1]])(
+    "keeps this device's %s, back to the value it knew after the server took another one",
+    async (field, value) => {
+      expect(await resolve({}, { [field]: value, location: "Main gym" })).toMatchObject({
+        [field]: (known as any)[field],
+        location: "Main gym",
+      });
+    }
+  );
 });

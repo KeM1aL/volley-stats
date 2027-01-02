@@ -46,8 +46,12 @@ describe("MatchSync", () => {
       client: server.client(),
       pending,
       deviceId: "device-a",
-      claim: async () => "ok",
-      onSuperseded: async () => {},
+      userId: "user-1",
+      claim: async () => true,
+      stillHolds: async () => true,
+      pullGate: async () => {},
+      onOtherScorer: async () => {},
+      onUnreachable: async () => {},
       onSynced: async (synchronized) => {
         synced.push(synchronized);
       },

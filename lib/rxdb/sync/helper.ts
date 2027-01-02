@@ -1,10 +1,35 @@
 import { SupabaseClient } from '@supabase/supabase-js';
-import { RxJsonSchema, RxDocumentData, WithDeleted } from 'rxdb';
+import { RxCollection, RxJsonSchema, RxDocumentData, WithDeleted } from 'rxdb';
 
 export const POSTGRES_INSERT_CONFLICT_CODE = "23505";
-export const DEFAULT_MODIFIED_FIELD = '_modified';
-export const DEFAULT_DELETED_FIELD = '_deleted';
 
+/**
+ * Whether requests go out with the person's session: without one supabase-js sends the anon key, and another tab may have
+ * changed it for someone else's.
+ */
+export async function hasSession(client: SupabaseClient<any>, userId?: string | null): Promise<boolean> {
+    // Clients without `auth` (test fakes) count as signed in.
+    if (!client.auth) return true;
+    const { data } = await client.auth.getSession();
+    return !!data.session && (!userId || (data.session.user?.id ?? userId) === userId);
+}
+
+/** How many times in a row a small read is asked again at once. */
+const READS_AGAIN = 2;
+
+/**
+ * A small read that failed is asked again at once: with a bad connection, a row waiting for several answers would
+ * otherwise wait for the next retry each time one of them gets lost. `isFinal`: an answer, not a failure to get one.
+ */
+export async function insist<T>(read: () => Promise<T>, isFinal: (error: unknown) => boolean = () => false): Promise<T> {
+    for (let left = READS_AGAIN; ; left--) {
+        try {
+            return await read();
+        } catch (error) {
+            if (left === 0 || isFinal(error)) throw error;
+        }
+    }
+}
 
 export function addDocEqualityToQuery<RxDocType>(
     jsonSchema: RxJsonSchema<RxDocumentData<RxDocType>>,
@@ -63,6 +88,12 @@ export function addDocEqualityToQuery<RxDocType>(
     return query;
 }
 
+/** The local schema refuses null in this field: an old row without it has null on the server, and is stored without it. */
+const refusesNull = (property: unknown): boolean => {
+  const type = (property as { type?: string | readonly string[] } | undefined)?.type;
+  return type !== undefined && !(typeof type === "string" ? type === "null" : type.includes("null"));
+};
+
 /**
  * Keeps only the fields the local RxDB schema defines (plus `_deleted`).
  * RxDB rejects documents with unknown fields, so a column added on the server
@@ -75,7 +106,14 @@ export function pickSchemaFields<T extends Record<string, unknown>>(
 ): Partial<T> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(row)) {
+    if (row[key] === null && refusesNull(schemaProperties[key])) continue;
     if (key === "_deleted" || Object.hasOwn(schemaProperties, key)) out[key] = row[key];
   }
   return out as Partial<T>;
+}
+
+/** A server row in the shape the replications store. */
+export function toLocalRow(collection: RxCollection<any>, row: Record<string, unknown>): WithDeleted<any> {
+  const properties = collection.schema.jsonSchema.properties as Record<string, unknown>;
+  return { ...pickSchemaFields(row, properties), _deleted: !!row._deleted } as WithDeleted<any>;
 }

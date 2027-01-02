@@ -15,7 +15,7 @@ describe("classifyPushError", () => {
     [{ code: "23503", message: "fk", details: 'Key (set_id)=(x) is not present in table "sets".' }, 409, "temporary", "parent_missing"],
     [{ code: "23503", message: "fk", details: 'Key (match_id)=(x) is not present in table "matches".' }, 409, "temporary", "parent_missing"],
     [{ code: "23503", message: "fk", details: 'Key (player_id)=(x) is not present in table "team_members".' }, 409, "permanent", "reference_missing"],
-    [{ code: "P0001", message: "scorer_mismatch" }, 400, "superseded", "scorer_mismatch"],
+    [{ code: "P0001", message: "scorer_mismatch" }, 400, "other-scorer", "scorer_mismatch"],
     [{ code: "42501", message: "rls" }, 403, "permanent", "rls"],
     [{ code: "PGRST204", message: "column" }, 400, "permanent", "schema_mismatch"],
     [{ code: "42703", message: "column" }, 400, "permanent", "schema_mismatch"],

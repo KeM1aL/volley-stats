@@ -1,4 +1,5 @@
 import { isoToMicros } from "@/lib/rxdb/sync/timestamps";
+import { FunctionError, replaceMatchRecord } from "./replace-match-record";
 
 export type Row = Record<string, any>;
 export interface FakeError {
@@ -30,12 +31,22 @@ export interface ClientContext {
   userName?: string | null;
   /** Whether the client holds a session (default true); without one supabase-js sends the anon key. */
   signedIn?: () => boolean;
+  /** Whose session it is, when the test cares. */
+  sessionUser?: () => string | undefined;
 }
 /** `anon-rls`: the request went out with the anon key (no session) and RLS refused it. */
-export type Fault = "network" | "timeout" | "jwt-expired" | "anon-rls" | "server-error";
+export type Fault =
+  | "network"
+  | "timeout"
+  | "jwt-expired"
+  | "anon-rls"
+  | "server-error"
+  | "statement-timeout"
+  | "deadlock";
 export interface LoggedRequest {
   table: string;
   op: string;
+  columns?: string;
   headers: Record<string, string>;
   ids: string[];
   status: number;
@@ -43,6 +54,7 @@ export interface LoggedRequest {
 }
 
 type Filter = (row: Row) => boolean;
+type RequestFilter = (request: FakeQuery | FakeRpc) => boolean;
 
 /** Rows an RLS `USING` clause hides from UPDATE (and, if unreadable, from SELECT too). */
 interface HiddenRows {
@@ -93,12 +105,16 @@ function faultResponse(fault: Fault): FakeResponse {
       return fail(401, "42501", "permission denied for table");
     case "server-error":
       return fail(503, "", "Service Unavailable");
+    case "statement-timeout":
+      return fail(500, "57014", "canceling statement due to statement timeout");
+    case "deadlock":
+      return fail(500, "40P01", "deadlock detected");
   }
 }
 
 export class FakeQuery implements PromiseLike<FakeResponse> {
   op: "select" | "insert" | "update" = "select";
-  payload: Row | undefined;
+  payload: Row | Row[] | undefined;
   filters: Filter[] = [];
   orders: Array<{ column: string; ascending: boolean }> = [];
   max: number | undefined;
@@ -113,13 +129,16 @@ export class FakeQuery implements PromiseLike<FakeResponse> {
     readonly context: ClientContext
   ) {}
 
-  select(_columns?: string): this {
+  columns = "*";
+  select(columns = "*"): this {
+    this.columns = columns;
     if (this.op !== "select") this.returnRows = true;
     return this;
   }
-  insert(row: Row): this {
+  /** Several rows are one request: written whole or not at all. */
+  insert(rows: Row | Row[]): this {
     this.op = "insert";
-    this.payload = row;
+    this.payload = rows;
     return this;
   }
   update(patch: Row): this {
@@ -168,8 +187,13 @@ export class FakeQuery implements PromiseLike<FakeResponse> {
     this.signal = signal;
     return this;
   }
+  sentRows(): Row[] {
+    if (!this.payload) return [];
+    return Array.isArray(this.payload) ? this.payload : [this.payload as Row];
+  }
   ids(): string[] {
-    return this.payload?.id ? [String(this.payload.id)] : this.idFilters;
+    const ids = this.sentRows().flatMap((row) => (row.id ? [String(row.id)] : []));
+    return ids.length > 0 ? ids : this.idFilters;
   }
   then<A = FakeResponse, B = never>(
     onfulfilled?: ((value: FakeResponse) => A | PromiseLike<A>) | null,
@@ -188,6 +212,7 @@ export class FakeQuery implements PromiseLike<FakeResponse> {
 }
 
 export class FakeRpc implements PromiseLike<FakeResponse> {
+  readonly op = "rpc";
   headers: Record<string, string> = {};
   constructor(
     private readonly server: FakeSupabaseServer,
@@ -199,11 +224,14 @@ export class FakeRpc implements PromiseLike<FakeResponse> {
     this.headers[name.toLowerCase()] = value;
     return this;
   }
+  ids(): string[] {
+    return [String(this.params.p_match_id ?? "")];
+  }
   then<A = FakeResponse, B = never>(
     onfulfilled?: ((value: FakeResponse) => A | PromiseLike<A>) | null,
     onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null
   ): PromiseLike<A | B> {
-    return this.server.delay(`rpc:${this.name}`).then(() => this.server.executeRpc(this)).then(onfulfilled, onrejected);
+    return this.server.delay(`rpc:${this.name}`, this).then(() => this.server.executeRpc(this)).then(onfulfilled, onrejected);
   }
 }
 
@@ -214,15 +242,23 @@ export class FakeSupabaseServer {
   offline = false;
   /** Delay before each request is processed. */
   latencyMs = 0;
-  private readonly hung = new Map<string, (query: FakeQuery) => boolean>();
+  /** Called after each write that changed the server, with how many there were so far. */
+  onWrite: ((count: number, query: FakeQuery) => void) | null = null;
+  /** Called once an RPC was executed, before its answer leaves. */
+  onRpc: ((name: string, response: FakeResponse, deviceId: string | undefined) => void) | null = null;
+  private writes = 0;
+  private readonly hung = new Map<string, RequestFilter>();
   private readonly hungRequests: Array<() => void> = [];
   private readonly columns = new Map<string, Set<string>>();
   private readonly faults: Fault[] = [];
   private readonly writeFaults: Fault[] = [];
   private readonly tableFaults = new Map<string, Fault[]>();
   private readonly lostResponses = new Map<string, number>();
-  private readonly writeDenials = new Map<string, (row: Row) => boolean>();
+  private readonly writeDenials = new Map<string, { predicate: (row: Row) => boolean; status: number; code: string }>();
   private readonly updateHidden = new Map<string, HiddenRows>();
+  private readonly ignored = new Map<string, (row: Row) => boolean>();
+  private readonly triggers = new Map<string, (row: Row) => Row>();
+  private readonly missingFunctions = new Set<string>();
   private lastMicros = 0;
 
   constructor(private readonly options: FakeServerOptions) {
@@ -246,16 +282,20 @@ export class FakeSupabaseServer {
       rpc: (name: string, params: Record<string, any>) => new FakeRpc(this, name, params, context),
       auth: {
         getSession: async () => ({
-          data: { session: (context.signedIn?.() ?? true) ? { access_token: "x" } : null },
+          data: {
+            session: (context.signedIn?.() ?? true)
+              ? { access_token: "x", ...(context.sessionUser && { user: { id: context.sessionUser() } }) }
+              : null,
+          },
           error: null,
         }),
       },
     };
   }
 
-  delay(target?: string, query?: FakeQuery): Promise<void> {
-    const hang = target ? this.hung.get(target) : undefined;
-    if (hang && (!query || hang(query))) return new Promise((resolve) => this.hungRequests.push(resolve));
+  delay(target: string, request: FakeQuery | FakeRpc): Promise<void> {
+    const hang = this.hung.get(target);
+    if (hang?.(request)) return new Promise((resolve) => this.hungRequests.push(resolve));
     return this.latencyMs > 0 ? new Promise((resolve) => setTimeout(resolve, this.latencyMs)) : Promise.resolve();
   }
 
@@ -263,12 +303,16 @@ export class FakeSupabaseServer {
    * Requests to this table (or RPC, as `rpc:<name>`) are accepted but never answered until releaseHung().
    * `when` narrows it to some requests of the table (default: all).
    */
-  hang(target: string, when: (query: FakeQuery) => boolean = () => true): void {
+  hang(target: string, when: RequestFilter = () => true): void {
     this.hung.set(target, when);
   }
   /** How many requests are waiting for releaseHung(). */
   get hungCount(): number {
     return this.hungRequests.length;
+  }
+  /** Lets only the request that has waited longest through. */
+  releaseOldest(): void {
+    this.hungRequests.shift()?.();
   }
   /** Stops hanging and lets the hung requests through. */
   releaseHung(): void {
@@ -293,13 +337,19 @@ export class FakeSupabaseServer {
     this.faults.length = 0;
     this.writeFaults.length = 0;
     this.tableFaults.clear();
+    this.lostResponses.clear();
   }
-  /** The next `count` writes to this table commit, but their responses are lost (status 0). */
+  /** The next `count` writes to this table (or calls of this RPC, `rpc:<name>`) commit, but their responses are lost (status 0). */
   loseNextResponse(table: string, count = 1): void {
     this.lostResponses.set(table, (this.lostResponses.get(table) ?? 0) + count);
   }
-  denyWrites(table: string, predicate: (row: Row) => boolean): void {
-    this.writeDenials.set(table, predicate);
+  /** Refuses the writes of these rows: a policy unless told otherwise (a check, an error the app doesn't know). */
+  denyWrites(table: string, predicate: (row: Row) => boolean, { status, code } = { status: 403, code: "42501" }): void {
+    this.writeDenials.set(table, { predicate, status, code });
+  }
+  private denial(table: string, row: Row): FakeResponse | null {
+    const denial = this.writeDenials.get(table);
+    return denial?.predicate(row) ? fail(denial.status, denial.code, `write refused on table "${table}"`) : null;
   }
   allowWrites(table: string): void {
     this.writeDenials.delete(table);
@@ -314,6 +364,27 @@ export class FakeSupabaseServer {
     options: { unreadable?: boolean } = {}
   ): void {
     this.updateHidden.set(table, { predicate, unreadable: options.unreadable ?? false });
+  }
+  /** Writes to these rows do nothing and say nothing: 200, with only the other rows in the answer. */
+  ignoreWrites(table: string, predicate: (row: Row) => boolean): void {
+    this.ignored.set(table, predicate);
+  }
+  heedWrites(table: string): void {
+    this.ignored.delete(table);
+  }
+  /** A BEFORE trigger of this table: what it returns is stored in place of the row. */
+  setTrigger(table: string, trigger: (row: Row) => Row): void {
+    this.triggers.set(table, trigger);
+  }
+  dropTrigger(table: string): void {
+    this.triggers.delete(table);
+  }
+  /** As long as its SQL wasn't applied to the database, a function doesn't exist. */
+  dropFunction(name: string): void {
+    this.missingFunctions.add(name);
+  }
+  createFunction(name: string): void {
+    this.missingFunctions.delete(name);
   }
   showToUpdates(table: string): void {
     this.updateHidden.delete(table);
@@ -377,11 +448,13 @@ export class FakeSupabaseServer {
     this.log.push({
       table: query.table,
       op: query.op,
+      columns: query.columns,
       headers: { ...query.headers },
       ids: query.ids(),
       status: response.status,
       code: response.error?.code || null,
     });
+    if (query.op !== "select" && response.status >= 200 && response.status < 300) this.onWrite?.(++this.writes, query);
     return response;
   }
 
@@ -389,12 +462,13 @@ export class FakeSupabaseServer {
     const response = this.runRpc(call);
     this.log.push({
       table: `rpc:${call.name}`,
-      op: "rpc",
+      op: call.op,
       headers: { ...call.headers },
-      ids: [String(call.params.p_match_id ?? "")],
+      ids: call.ids(),
       status: response.status,
       code: response.error?.code || null,
     });
+    this.onRpc?.(call.name, response, call.headers["x-device-id"]);
     return response;
   }
 
@@ -414,8 +488,7 @@ export class FakeSupabaseServer {
     if (query.op === "select") return this.select(query, table);
     const writeFault = this.writeFaults.shift();
     if (writeFault) return faultResponse(writeFault);
-    if (query.op === "insert") return this.insert(query, table);
-    return this.update(query, table);
+    return query.op === "update" ? this.update(query, table) : this.insert(query, table);
   }
 
   private select(query: FakeQuery, table: Map<string, Row>): FakeResponse {
@@ -430,26 +503,30 @@ export class FakeSupabaseServer {
     return ok(rows.map((row) => ({ ...row })));
   }
 
+  /** Every row is checked, as Postgres does, before any is written. */
   private insert(query: FakeQuery, table: Map<string, Row>): FakeResponse {
     const deviceId = query.headers["x-device-id"] ?? null;
-    const input = query.payload as Row;
-    const unknown = this.unknownColumn(query.table, input);
-    if (unknown) return fail(400, "PGRST204", `Could not find the '${unknown}' column of '${query.table}' in the schema cache`);
-    const scorerFault = this.checkScorer(query.table, input, undefined, deviceId);
-    if (scorerFault) return scorerFault;
-    if (this.writeDenials.get(query.table)?.(input)) {
-      return fail(403, "42501", `new row violates row-level security policy for table "${query.table}"`);
+    const now = this.now(); // now() is the same for the whole transaction
+    const written: Row[] = [];
+    for (const input of query.sentRows()) {
+      const unknown = this.unknownColumn(query.table, input);
+      if (unknown) return fail(400, "PGRST204", `Could not find the '${unknown}' column of '${query.table}' in the schema cache`);
+      // BEFORE INSERT triggers and the INSERT policies come before the unique check.
+      const scorerFault = this.checkScorer(query.table, input, undefined, deviceId);
+      if (scorerFault) return scorerFault;
+      const denied = this.denial(query.table, input);
+      if (denied) return denied;
+      if (table.has(input.id)) {
+        return fail(409, "23505", "duplicate key value violates unique constraint", `Key (id)=(${input.id}) already exists.`);
+      }
+      const fkFault = this.checkForeignKeys(query.table, input);
+      if (fkFault) return fkFault;
+      const row: Row = { _deleted: false, created_at: now, updated_at: now, ...input };
+      if (!this.ignored.get(query.table)?.(input)) written.push({ ...this.stored(query.table, row), _modified: now });
     }
-    if (table.has(input.id)) {
-      return fail(409, "23505", "duplicate key value violates unique constraint", `Key (id)=(${input.id}) already exists.`);
-    }
-    const fkFault = this.checkForeignKeys(query.table, input);
-    if (fkFault) return fkFault;
-    const now = this.now();
-    const row: Row = { _deleted: false, created_at: now, updated_at: now, ...input, _modified: now };
-    table.set(row.id, row);
-    if (this.consumeLostResponse(query.table)) return networkError();
-    return ok(query.returnRows ? [{ ...row }] : null, 201);
+    for (const row of written) table.set(row.id, row);
+    if (written.length > 0 && this.consumeLostResponse(query.table)) return networkError();
+    return ok(query.returnRows ? written.map((row) => ({ ...row })) : null, 201);
   }
 
   private update(query: FakeQuery, table: Map<string, Row>): FakeResponse {
@@ -459,7 +536,7 @@ export class FakeSupabaseServer {
     if (unknown) return fail(400, "PGRST204", `Could not find the '${unknown}' column of '${query.table}' in the schema cache`);
     const hidden = this.updateHidden.get(query.table);
     const matching = [...table.values()].filter((row) => query.filters.every((filter) => filter(row)));
-    const targets = matching.filter((row) => !hidden?.predicate(row));
+    const targets = matching.filter((row) => !hidden?.predicate(row) && !this.ignored.get(query.table)?.(row));
     if (hidden && targets.length < matching.length && targets.length === 0) {
       return { data: query.returnRows ? [] : null, error: null, status: 200 };
     }
@@ -469,16 +546,16 @@ export class FakeSupabaseServer {
     for (const { previous, next } of changes) {
       const scorerFault = this.checkScorer(query.table, next, previous, deviceId);
       if (scorerFault) return scorerFault;
-      if (this.writeDenials.get(query.table)?.(next)) {
-        return fail(403, "42501", `new row violates row-level security policy for table "${query.table}"`);
-      }
+      const denied = this.denial(query.table, next);
+      if (denied) return denied;
       // Postgres checks a foreign key only when its column is part of the UPDATE.
       const fkFault = this.checkForeignKeys(query.table, next, patched);
       if (fkFault) return fkFault;
     }
     const updated: Row[] = [];
-    for (const { next } of changes) {
-      const now = this.now();
+    const now = this.now();
+    for (const change of changes) {
+      const next = this.stored(query.table, change.next);
       // update_updated_at_column(): only requests without x-device-id get the server time.
       if (!deviceId) next.updated_at = now;
       next._modified = now;
@@ -494,6 +571,8 @@ export class FakeSupabaseServer {
     if (blocked) return blocked;
     const rpcFault = this.tableFaults.get(`rpc:${call.name}`)?.shift();
     if (rpcFault) return faultResponse(rpcFault);
+    if (this.missingFunctions.has(call.name)) return this.noFunction(call.name);
+    if (call.name === "replace_match_record") return this.replaceRecord(call);
     // claim_match_scorer validates the device id before it looks at the match.
     if (call.name === "claim_match_scorer") {
       const deviceId = call.params.p_device_id;
@@ -503,6 +582,8 @@ export class FakeSupabaseServer {
     if (!match) return fail(400, "P0002", "match_not_found");
     if (call.name === "get_match_scorer") return ok(this.scorerInfo(match));
     if (call.name === "claim_match_scorer") {
+      // Its SELECT ... FOR UPDATE only finds the matches this user may update.
+      if (this.updateHidden.get("matches")?.predicate(match)) return fail(400, "P0002", "match_not_found");
       const free = !match.scorer_device_id || match.scorer_device_id === call.params.p_device_id;
       if (free || call.params.p_force) {
         const now = this.now();
@@ -514,11 +595,51 @@ export class FakeSupabaseServer {
           scorer_claimed_at: now,
           _modified: now,
         });
+        if (this.consumeLostResponse(`rpc:${call.name}`)) return networkError();
         return ok({ claimed: true, ...this.scorerInfo(match) });
       }
       return ok({ claimed: false, ...this.scorerInfo(match) });
     }
-    return fail(404, "PGRST202", `Could not find the function public.${call.name}`);
+    return this.noFunction(call.name);
+  }
+
+  private noFunction(name: string): FakeResponse {
+    return fail(404, "PGRST202", `Could not find the function public.${name} in the schema cache`);
+  }
+
+  private replaceRecord(call: FakeRpc): FakeResponse {
+    // Granted to signed-in people only.
+    if (call.context.signedIn?.() === false) return fail(401, "42501", `permission denied for function ${call.name}`);
+    try {
+      const replaced = replaceMatchRecord(
+        {
+          deviceId: call.headers["x-device-id"] ?? null,
+          now: this.now(),
+          rows: (table) => this.tables.get(table)!,
+          hasColumn: (table, column) => this.columns.get(table)!.has(column),
+          mayRead: (table, row) => !(this.updateHidden.get(table)?.unreadable && this.updateHidden.get(table)!.predicate(row)),
+          mayUpdate: (table, row) => !this.updateHidden.get(table)?.predicate(row) && !this.ignored.get(table)?.(row),
+          check: (table, row, columns) => {
+            if (this.writeDenials.get(table)?.predicate(row)) throw new FunctionError("42501", `new row violates row-level security policy for table "${table}"`);
+            const error = this.checkForeignKeys(table, row, columns)?.error;
+            if (error) throw new FunctionError(error.code, error.message, error.details);
+          },
+          stored: (table, row) => this.stored(table, row),
+        },
+        call.params
+      );
+      if (this.consumeLostResponse(`rpc:${call.name}`)) return networkError();
+      return ok({ replaced, ...this.scorerInfo(this.tables.get("matches")!.get(call.params.p_match_id)!) });
+    } catch (error) {
+      if (!(error instanceof FunctionError)) throw error;
+      const status = { "42501": 403, "23503": 409, "23505": 409 }[error.code] ?? 400;
+      return fail(status, error.code, error.message, error.details);
+    }
+  }
+
+  /** The row as it is stored, once the table's trigger ran. */
+  private stored(table: string, row: Row): Row {
+    return this.triggers.get(table)?.({ ...row }) ?? row;
   }
 
   private scorerInfo(match: Row): Row {

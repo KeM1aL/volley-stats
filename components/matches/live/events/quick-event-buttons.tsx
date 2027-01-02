@@ -12,9 +12,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { EventForm } from "./event-form";
-import { TeamMember, Substitution } from "@/lib/types";
+import type { Event, TeamMember, Substitution } from "@/lib/types";
 import { EventType } from "@/lib/types/events";
-import { useLocalDb } from "@/components/providers/local-database-provider";
 
 interface QuickEventButtonsProps {
   matchId: string;
@@ -27,6 +26,7 @@ interface QuickEventButtonsProps {
   currentPointNumber?: number;
   currentLineup?: Record<string, string>;
   onSubstitutionRecorded?: (substitution: Substitution) => Promise<void>;
+  onEventRecorded: (event: Event) => Promise<boolean>;
   onEventCreated?: () => void;
 }
 
@@ -41,10 +41,10 @@ export function QuickEventButtons({
   currentPointNumber,
   currentLineup,
   onSubstitutionRecorded,
+  onEventRecorded,
   onEventCreated,
 }: QuickEventButtonsProps) {
   const t = useTranslations("matches");
-  const { localDb: db } = useLocalDb();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [selectedEventType, setSelectedEventType] = useState<EventType | null>(null);
 
@@ -150,8 +150,8 @@ export function QuickEventButtons({
               currentAwayScore={currentAwayScore}
               currentPointNumber={currentPointNumber}
               currentLineup={currentLineup}
-              db={db}
               onSubstitutionRecorded={onSubstitutionRecorded}
+              onEventRecorded={onEventRecorded}
               onSuccess={handleSuccess}
               onCancel={handleCancel}
             />

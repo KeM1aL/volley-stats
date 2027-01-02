@@ -31,6 +31,7 @@ import { RealtimePostgresChangesPayload } from "@supabase/supabase-js";
 import { useRouteId } from "@/hooks/use-route-id";
 import { LoadingPage } from "@/components/loading-page";
 import { AppBreadcrumb } from "@/components/native/app-breadcrumb";
+import { readLiveRows, withSetChange } from "@/lib/matches/live-rows";
 import { matchLabel } from "@/lib/native/breadcrumb";
 import { routes } from "@/lib/routes";
 import { ArchivedMatchNotice } from "@/components/matches/archived-match-notice";
@@ -48,7 +49,6 @@ function LiveScorePage({ matchId }: { matchId: string }) {
   const [points, setPoints] = useState<ScorePoint[]>([]);
   const [stats, setStats] = useState<PlayerStat[]>([]);
   const [sets, setSets] = useState<Set[]>([]);
-  const [set, setSet] = useState<Set | undefined>();
   const [players, setPlayers] = useState<TeamMember[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -69,31 +69,9 @@ function LiveScorePage({ matchId }: { matchId: string }) {
         // An archived match shows a notice instead of its data.
         if (matchData.archived_at) return;
 
-        const { data: setsData, error: setsError } = await supabase
-          .from("sets")
-          .select("*")
-          .eq("match_id", matchId as string)
-          .order("set_number", { ascending: true });
-        if (setsError) throw setsError;
-        setSets(setsData);
-
-        const { data: playerStatsData, error: playerStatsError } =
-          await supabase
-            .from("player_stats")
-            .select("*")
-            .eq("match_id", matchId as string)
-            .order("created_at", { ascending: true });
-        if (playerStatsError) throw playerStatsError;
-        setStats(playerStatsData);
-
-        const { data: scorePointsData, error: scorePointsError } =
-          await supabase
-            .from("score_points")
-            .select("*")
-            .eq("match_id", matchId as string)
-            .order("created_at", { ascending: true });
-        if (scorePointsError) throw scorePointsError;
-        setPoints(scorePointsData);
+        setSets((await readLiveRows(supabase, "sets", matchId, "set_number")) as Set[]);
+        setStats((await readLiveRows(supabase, "player_stats", matchId)) as PlayerStat[]);
+        setPoints((await readLiveRows(supabase, "score_points", matchId)) as ScorePoint[]);
 
         const managedTeamParam = searchParams.get("team");
         if (!managedTeamParam) {
@@ -160,7 +138,7 @@ function LiveScorePage({ matchId }: { matchId: string }) {
           table: "sets",
           filter: "match_id=eq." + matchId,
         },
-        (payload) => setSet(payload.new as Set)
+        (payload) => setSets((sets) => withSetChange(sets, payload.new))
       )
       .subscribe();
 
@@ -168,21 +146,6 @@ function LiveScorePage({ matchId }: { matchId: string }) {
       channel.unsubscribe();
     };
   }, []);
-
-  useEffect(() => {
-    if (set) {
-      if (!sets || sets.length == 0) {
-        setSets([set]);
-      } else {
-        const lastSet = sets[sets.length - 1];
-        if (lastSet.set_number !== set.set_number) {
-          setSets([...sets, set]);
-        } else {
-          setSets(sets.map((s) => (s.set_number === set.set_number ? set : s)));
-        }
-      }
-    }
-  }, [set]);
 
   if (isLoading) {
     return (

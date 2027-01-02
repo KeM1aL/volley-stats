@@ -23,15 +23,26 @@ export async function loadMatchReportData(supabase: SupabaseClient, matchId: str
   const match = live(matchRows)[0];
   if (!match) throw new ReportNotFoundError();
   const teamIds = [match.home_team_id, match.away_team_id];
-  const [formats, teams, championships, members, sets, points, stats, events] = await Promise.all([
+  // Removed rows (undone, or of a record that another one replaced) may be many: only the last change among them is read.
+  const liveRowsOf = (table: string) => rows(supabase.from(table).select("*").eq("match_id", matchId).eq("_deleted", false));
+  const lastRemovedOf = (table: string) =>
+    rows(
+      supabase
+        .from(table)
+        .select("_modified")
+        .eq("match_id", matchId)
+        .eq("_deleted", true)
+        .order("_modified", { ascending: false })
+        .limit(1)
+    );
+  const matchTables = ["sets", "score_points", "player_stats", "events"];
+  const [formats, teams, championships, members, removed, sets, points, stats, events] = await Promise.all([
     rows(supabase.from("match_formats").select("*").eq("id", match.match_format_id)),
     rows(supabase.from("teams").select("*").in("id", teamIds)),
     match.championship_id ? rows(supabase.from("championships").select("*").eq("id", match.championship_id)) : Promise.resolve([] as Row[]),
     rows(supabase.from("team_members").select("*").in("team_id", teamIds)),
-    rows(supabase.from("sets").select("*").eq("match_id", matchId)),
-    rows(supabase.from("score_points").select("*").eq("match_id", matchId)),
-    rows(supabase.from("player_stats").select("*").eq("match_id", matchId)),
-    rows(supabase.from("events").select("*").eq("match_id", matchId)),
+    Promise.all(matchTables.map(lastRemovedOf)),
+    ...matchTables.map(liveRowsOf),
   ]);
   // PostgREST returns at most 1000 rows per request; a full page may be a truncated one.
   if ([members, sets, points, stats, events].some((list) => list.length >= MAX_ROWS)) throw new Error("tooManyRows");
@@ -40,11 +51,7 @@ export async function loadMatchReportData(supabase: SupabaseClient, matchId: str
   const awayTeam = teams.find((team) => team.id === match.away_team_id);
   if (!format || !homeTeam || !awayTeam) throw new Error("matchDataIncomplete");
 
-  const liveSets = live(sets);
-  const livePoints = live(points);
-  const liveStats = live(stats);
-  const liveEvents = live(events);
-  const referenced = referencedPlayerIds(liveSets, livePoints, liveStats, liveEvents);
+  const referenced = referencedPlayerIds(sets, points, stats, events);
   const keptMembers = members.filter((member) => member._deleted !== true || referenced.has(member.id));
 
   return {
@@ -55,12 +62,12 @@ export async function loadMatchReportData(supabase: SupabaseClient, matchId: str
       awayTeam: awayTeam as Team,
       championshipName: live(championships)[0]?.name ?? null,
       members: keptMembers as TeamMember[],
-      sets: liveSets as MatchSet[],
-      points: livePoints as ScorePoint[],
-      stats: liveStats as PlayerStat[],
-      events: liveEvents as Event[],
+      sets: sets as MatchSet[],
+      points: points as ScorePoint[],
+      stats: stats as PlayerStat[],
+      events: events as Event[],
     },
-    lastModified: latestModified([...matchRows, ...formats, ...teams, ...championships, ...members, ...sets, ...points, ...stats, ...events]),
+    lastModified: latestModified([...matchRows, ...formats, ...teams, ...championships, ...members, ...removed.flat(), ...sets, ...points, ...stats, ...events]),
   };
 }
 

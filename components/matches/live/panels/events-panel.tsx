@@ -68,6 +68,7 @@ interface EventsPanelProps {
   currentPointNumber?: number;
   currentLineup?: Record<string, string>;
   onSubstitutionRecorded?: (substitution: Substitution) => Promise<void>;
+  onEventRecorded: (event: Event) => Promise<boolean>;
   onAddLatePlayer?: () => Promise<TeamMember | null>;
 }
 
@@ -94,6 +95,7 @@ export function EventsPanel({
   currentPointNumber,
   currentLineup,
   onSubstitutionRecorded,
+  onEventRecorded,
   onAddLatePlayer,
 }: EventsPanelProps) {
   const t = useTranslations("matches");
@@ -355,8 +357,8 @@ export function EventsPanel({
               currentAwayScore={currentAwayScore}
               currentPointNumber={currentPointNumber}
               currentLineup={currentLineup}
-              db={db}
               onSubstitutionRecorded={onSubstitutionRecorded}
+              onEventRecorded={onEventRecorded}
               onAddLatePlayer={onAddLatePlayer}
               onSuccess={handleEventSuccess}
               onCancel={handleDialogClose}

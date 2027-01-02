@@ -40,6 +40,12 @@ export function isClaimForbidden(error: unknown): boolean {
   );
 }
 
+/** Reading who scores the match, the server answered that it has no such match. Throws any other error again. */
+export function isMatchGone(error: unknown): boolean {
+  if (error instanceof ScorerRpcError && error.code === "P0002") return true;
+  throw error;
+}
+
 type ScorerRow = {
   claimed?: boolean;
   scorer_device_id: string | null;
@@ -50,7 +56,7 @@ type ScorerRow = {
   last_activity_at: string | null;
 };
 
-function toScorerInfo(row: ScorerRow): ScorerInfo {
+export function toScorerInfo(row: ScorerRow): ScorerInfo {
   return {
     deviceId: row.scorer_device_id ?? null,
     userId: row.scorer_user_id ?? null,

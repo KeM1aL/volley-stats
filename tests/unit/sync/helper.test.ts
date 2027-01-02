@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { addDocEqualityToQuery, pickSchemaFields } from "@/lib/rxdb/sync/helper";
+import { addDocEqualityToQuery, insist, pickSchemaFields } from "@/lib/rxdb/sync/helper";
 import { matchSchema } from "@/lib/rxdb/schema";
 
 describe("pickSchemaFields", () => {
@@ -54,5 +54,28 @@ describe("addDocEqualityToQuery", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("insist", () => {
+  const failing = (times: number) => {
+    let calls = 0;
+    return vi.fn(async () => {
+      if (++calls <= times) throw new Error(`failure ${calls}`);
+      return calls;
+    });
+  };
+
+  it("asks again at once, twice at most", async () => {
+    expect(await insist(failing(2))).toBe(3);
+    const read = failing(9);
+    await expect(insist(read)).rejects.toThrow("failure 3");
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("doesn't ask again for an answer", async () => {
+    const read = failing(1);
+    await expect(insist(read, () => true)).rejects.toThrow("failure 1");
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });
