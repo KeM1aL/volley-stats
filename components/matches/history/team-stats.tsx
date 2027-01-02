@@ -8,6 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { isInterruptedMatch } from "@/lib/matches/interrupted";
 import { Match } from "@/lib/types";
 
 type TeamStatsProps = {
@@ -22,8 +23,9 @@ export function TeamStats({ teamId, matches }: TeamStatsProps) {
       match.home_team_id === teamId || match.away_team_id === teamId
   );
 
+  // An interrupted match has no winner: it is out of the record altogether.
   const teamTerminatedMatches = teamMatches.filter(
-    (match) => match.status === "completed"
+    (match) => match.status === "completed" && !isInterruptedMatch(match)
   );
 
   const wins = teamTerminatedMatches.filter((match) => {

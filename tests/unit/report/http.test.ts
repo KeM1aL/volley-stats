@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fileNameFromDisposition } from "@/lib/report/download";
-import { contentDisposition, isUuid, reportEtag, reportFileName, resolveLocale } from "@/lib/report/http";
+import { contentDisposition, isUuid, REPORT_VERSION, reportEtag, reportFileName, resolveLocale } from "@/lib/report/http";
 
 describe("resolveLocale", () => {
   it("prefers the requested locale, then the profile language, then English", () => {
@@ -24,6 +24,10 @@ describe("reportEtag", () => {
     expect(reportEtag({ ...base, locale: "en" })).not.toBe(etag);
     expect(reportEtag({ ...base, teamId: "team-2" })).not.toBe(etag);
     expect(reportEtag({ ...base, version: 2 })).not.toBe(etag);
+  });
+
+  it("does not reuse a report from before it could say a match was interrupted (version 1)", () => {
+    expect(reportEtag({ ...base, version: REPORT_VERSION })).not.toBe(reportEtag({ ...base, version: 1 }));
   });
 });
 

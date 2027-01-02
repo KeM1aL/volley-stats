@@ -1,6 +1,7 @@
 {
   "title": "Rapport de match",
   "inProgress": "En cours",
+  "interrupted": "Interrompu",
   "noData": "Aucun échange n'a encore été enregistré.",
   "page": "Page {page} / {total}",
   "unknownPlayer": "Joueur inconnu",

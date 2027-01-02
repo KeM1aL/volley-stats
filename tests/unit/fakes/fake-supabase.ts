@@ -39,7 +39,7 @@ export type Fault =
   | "network"
   | "timeout"
   | "jwt-expired"
-  | "anon-rls"
+  | "anon-rls" | "forbidden"
   | "server-error"
   | "statement-timeout"
   | "deadlock";
@@ -103,6 +103,8 @@ function faultResponse(fault: Fault): FakeResponse {
       return fail(401, "PGRST303", "JWT expired");
     case "anon-rls":
       return fail(401, "42501", "permission denied for table");
+    case "forbidden":
+      return fail(403, "42501", "not allowed");
     case "server-error":
       return fail(503, "", "Service Unavailable");
     case "statement-timeout":

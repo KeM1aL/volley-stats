@@ -323,3 +323,38 @@ export class ScorePointCommand implements Command {
     return this.previousState;
   }
 }
+
+/**
+ * Closes a match no team has won yet. Only the match's status changes: the set in progress stays as it is, won by
+ * nobody, so the match can be resumed where it stopped.
+ */
+export class CloseMatchCommand implements Command {
+  private previousState: MatchState;
+  private newState: MatchState;
+  private db: VolleyballDatabase;
+
+  constructor(previousState: MatchState, db: VolleyballDatabase) {
+    this.previousState = { ...previousState };
+    this.newState = {
+      ...previousState,
+      match: { ...previousState.match!, status: "completed" },
+    };
+    this.db = db;
+  }
+
+  async execute(): Promise<MatchState> {
+    await this.writeStatus(this.newState);
+    return this.newState;
+  }
+
+  async undo(): Promise<MatchState> {
+    await this.writeStatus(this.previousState);
+    return this.previousState;
+  }
+
+  private async writeStatus(state: MatchState): Promise<void> {
+    await this.db.matches.findOne(state.match!.id).update({
+      $set: { status: state.match!.status },
+    });
+  }
+}

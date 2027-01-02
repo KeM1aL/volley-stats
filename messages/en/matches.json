@@ -285,6 +285,21 @@
         "archived": "This match is archived. Restore it from the match list to score it.",
         "unknown": "Check your connection and open it again."
       }
+    },
+    "close": {
+      "button": "Stop the match",
+      "title": "Stop the match?",
+      "currentSet": "Set {number} in progress: {home} – {away}",
+      "finishedSets": "Finished sets stay won.",
+      "unfinishedSet": "Nobody wins the set in progress; its points are kept.",
+      "statistics": "The match counts in player statistics, but neither as a win nor as a loss.",
+      "resumeLater": "You can resume it later.",
+      "failed": "The match couldn't be stopped. Please try again."
+    },
+    "interrupted": {
+      "description": "The match stopped before a team won it. It counts neither as a win nor as a loss.",
+      "resume": "Resume the match",
+      "failed": "The match couldn't be resumed. Please try again."
     }
   },
   "stats": {

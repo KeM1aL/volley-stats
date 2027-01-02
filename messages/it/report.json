@@ -1,6 +1,7 @@
 {
   "title": "Report della partita",
   "inProgress": "In corso",
+  "interrupted": "Interrotto",
   "noData": "Nessuno scambio è ancora stato registrato.",
   "page": "Pagina {page} / {total}",
   "unknownPlayer": "Giocatore sconosciuto",

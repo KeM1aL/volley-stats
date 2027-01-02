@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ChartBar,
   CalendarClock,
+  CircleStop,
   Grid3x3,
   Target,
 } from "lucide-react";
@@ -25,6 +26,8 @@ interface LiveMatchSidebarProps {
   onCollapse?: () => void;
   isMobile?: boolean;
   isLandscape?: boolean;
+  /** Asks to close a match no team has won yet; absent while scoring is blocked: no button. */
+  onCloseMatch?: () => void;
 }
 
 export function LiveMatchSidebar({
@@ -37,8 +40,10 @@ export function LiveMatchSidebar({
   onCollapse,
   isMobile = false,
   isLandscape = false,
+  onCloseMatch,
 }: LiveMatchSidebarProps) {
   const t = useTranslations("stats.sidebar");
+  const closeLabel = useTranslations("matches.live.close")("button");
 
   const menuItems = [
     {
@@ -110,7 +115,7 @@ export function LiveMatchSidebar({
   // Landscape mobile: Compact vertical icon bar
   if (isLandscape) {
     return (
-      <div className="flex flex-col items-center gap-1 p-1 bg-muted/30 h-full">
+      <div className="flex flex-col items-center gap-1 p-1 bg-muted/30 h-full overflow-y-auto">
         {menuItems.map((item) => (
           <Button
             key={item.id}
@@ -119,7 +124,7 @@ export function LiveMatchSidebar({
             size="icon"
             onClick={item.onClick}
             className={cn(
-              "h-8 w-8",
+              "h-8 w-8 shrink-0",
               item.isActive && "bg-primary text-primary-foreground"
             )}
           >
@@ -127,6 +132,19 @@ export function LiveMatchSidebar({
             <span className="sr-only">{item.title}</span>
           </Button>
         ))}
+        {/* Apart from the panels, at the far end from them and from the point buttons. */}
+        {onCloseMatch && (
+          <Button
+            data-testid="close-match-btn"
+            variant="ghost"
+            onClick={onCloseMatch}
+            title={closeLabel}
+            className="mt-auto -mx-1 h-11 w-11 shrink-0 p-0 text-destructive hover:text-destructive"
+          >
+            <CircleStop className="h-5 w-5" />
+            <span className="sr-only">{closeLabel}</span>
+          </Button>
+        )}
       </div>
     );
   }
@@ -151,6 +169,17 @@ export function LiveMatchSidebar({
             <span className="sr-only">{item.title}</span>
           </Button>
         ))}
+        {onCloseMatch && (
+          <Button
+            data-testid="close-match-btn"
+            variant="outline"
+            onClick={onCloseMatch}
+            className="ml-auto h-10 gap-1.5 px-2 text-destructive hover:text-destructive"
+          >
+            <CircleStop className="h-5 w-5" />
+            <span className="text-xs">{closeLabel}</span>
+          </Button>
+        )}
       </div>
     );
   }
@@ -202,6 +231,24 @@ export function LiveMatchSidebar({
           </Button>
         ))}
       </div>
+
+      {onCloseMatch && (
+        <div className="shrink-0 border-t p-1">
+          <Button
+            data-testid="close-match-btn"
+            variant="ghost"
+            onClick={onCloseMatch}
+            title={closeLabel}
+            className={cn(
+              "h-14 w-full justify-start gap-3 text-destructive hover:text-destructive",
+              navExpanded ? "px-3" : "px-2"
+            )}
+          >
+            <CircleStop className="h-5 w-5 shrink-0" />
+            <span className={navExpanded ? "text-sm" : "sr-only"}>{closeLabel}</span>
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

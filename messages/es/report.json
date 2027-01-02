@@ -1,6 +1,7 @@
 {
   "title": "Informe del partido",
   "inProgress": "En curso",
+  "interrupted": "Interrumpido",
   "noData": "Todavía no se ha registrado ningún punto.",
   "page": "Página {page} / {total}",
   "unknownPlayer": "Jugador desconocido",

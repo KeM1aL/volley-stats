@@ -38,6 +38,7 @@ import { SetSetup } from "@/components/sets/set-setup";
 import { useCommandHistory } from "@/hooks/use-command-history";
 import type { MatchState, RecordWrite } from "@/lib/commands/command";
 import {
+  CloseMatchCommand,
   PlayerStatCommand,
   ScorePointCommand,
   SetSetupCommand,
@@ -65,6 +66,10 @@ import { OtherAccountNotice } from "@/components/sync/other-account-notice";
 import type { Chosen } from "@/components/sync/score-choice";
 import { UnfinishedNotice } from "@/components/sync/unfinished-notice";
 import { LatePlayerDialog } from "@/components/matches/live/late-player-dialog";
+import { CloseMatchDialog } from "@/components/matches/live/close-match-dialog";
+import { InterruptedMatchPanel } from "@/components/matches/live/interrupted-match-panel";
+import { isInterruptedMatch } from "@/lib/matches/interrupted";
+import { resumeInterruptedMatch } from "@/lib/matches/resume-match";
 import { readMatchState } from "@/lib/matches/live-score-state";
 import { withLatePlayer } from "@/lib/matches/late-players";
 import { homeAndAwayTeams } from "@/lib/matches/match-teams";
@@ -80,7 +85,7 @@ import {
   type ClaimPrompt,
 } from "@/lib/rxdb/sync/claim-flow";
 import type { SyncManager } from "@/lib/rxdb/sync/manager";
-import type { TrackedMatch } from "@/lib/rxdb/sync/tracked-matches";
+import type { ClaimState, TrackedMatch } from "@/lib/rxdb/sync/tracked-matches";
 import { useRouteId } from "@/hooks/use-route-id";
 import { routes } from "@/lib/routes";
 import { LiveLoadError, liveLoadFailureReason, missingMatchReason, referenceDataWaitMs } from "@/lib/matches/live-load-failure";
@@ -156,12 +161,12 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const lost = tracked?.claim === "lost";
   // Scored here and on another device: this one goes on recording, and nothing is sent until a person chooses.
   const twoScores = tracked?.claim === "two-scores" && tracked.userId === userId;
-  const [choosing, setChoosing] = useState(false);
-  // By itself once, each time the match gets there or is opened there; then from the banner.
+  // By itself once, each time the match gets there or is opened there; then when the person asks for it.
+  const [choosing, setChoosing] = useState<"by-itself" | "asked" | null>(null);
   const [wasTwoScores, setWasTwoScores] = useState(false);
   if (twoScores !== wasTwoScores && tracked?.claim !== "settling") {
     setWasTwoScores(twoScores);
-    setChoosing(twoScores);
+    setChoosing(twoScores ? "by-itself" : null);
   }
   // Asked and read here once: the banner is on the page twice (desktop and mobile panels).
   const replaced = !!tracked?.replaced;
@@ -209,11 +214,17 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   /**
    * Asks for scoring, waiting `budgetMs` at most: the match on this device is then up to date, or the person is asked.
-   * `isCurrent`: whether the load that asked is still the page's latest; a late answer to another one is dropped.
+   * `isCurrent`: whether the load (or the resume) that asked is still the page's latest; a late answer to another one is
+   * dropped. `onScoring`: called once this device may score and the person has nothing to answer.
    */
-  const ensureScorerClaim = useCallback(async (budgetMs: number, isCurrent: () => boolean) => {
+  const ensureScorerClaim = useCallback(async (budgetMs: number, isCurrent: () => boolean, onScoring?: () => Promise<void>) => {
     if (!db) return;
     const currentClaim = () => db.syncManager.claimOf(matchId, SERVER_CHECK_BUDGET_MS);
+    // Not with two scores: the choice comes first.
+    const goOn = async (claim: ClaimState | null) => {
+      if (claim === "held" || claim === "pending-force") await onScoring?.();
+    };
+    let askedOffline = false;
     if (navigator.onLine) {
       const asking = askToScore(db.syncManager, matchId);
       const answer = await settleWithin(asking, budgetMs);
@@ -221,21 +232,27 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
         asking
           .then(async (lateAnswer) => {
             const claim = await currentClaim();
-            if (isCurrent()) setClaimPrompt((prompt) => promptAfterClaim(lateAnswer, prompt, claim));
+            if (!isCurrent()) return;
+            setClaimPrompt((prompt) => promptAfterClaim(lateAnswer, prompt, claim));
+            // Without the question on screen, it went on already.
+            if (askedOffline && lateAnswer.kind === "claimed") await goOn(claim);
           })
           .catch((error) => console.warn("Reading the claim after a late answer failed:", error));
       } else if (answer.kind !== "unreachable") {
         const claim = await currentClaim();
         setClaimPrompt((prompt) => promptAfterClaim(answer, prompt, claim));
+        if (answer.kind === "claimed") await goOn(claim);
         return;
       }
     }
     const claim = await currentClaim();
-    if (claim === null) setClaimPrompt({ kind: "offline" });
+    askedOffline = claim === null;
+    if (askedOffline) setClaimPrompt({ kind: "offline" });
     if (claim === "settling") setRefreshFailed(true);
+    await goOn(claim);
   }, [db, matchId]);
 
-  // Counts the loads: only the latest one, on a page still open, may act on a late answer.
+  // Counts the loads, and the resumes given up: only the latest one, on a page still open, may act on a late answer.
   const latestLoad = useRef(0);
   useEffect(
     () => () => {
@@ -243,6 +260,9 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     },
     []
   );
+
+  // Whether the claim prompt, if there is one, comes from the Resume button.
+  const resumeAsked = useRef(false);
 
   const teamId = searchParams.get("team");
 
@@ -281,6 +301,13 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     setTeamPlayers(players);
     setTeamPlayerById(new Map(players.map((player) => [player.id, player])));
     setMatchState({ ...state, match: { ...match, match_formats: formatDoc.toMutableJSON() as MatchFormat } });
+
+    if (match.status !== "completed") resumeAsked.current = false;
+    else if (!resumeAsked.current) {
+      // Ended elsewhere since the prompt was opened: nothing to ask any more, and a late answer has nothing to change.
+      latestLoad.current += 1;
+      setClaimPrompt(null);
+    }
   }, [db, matchId, teamId]);
 
   // One at a time: the last one asked for reads last, so an older reading never replaces a newer one on screen.
@@ -409,36 +436,41 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     await ensureScorerClaim(SERVER_CHECK_BUDGET_MS, () => latestLoad.current === load);
   };
 
-  /** Takes scoring from the other device (the "taken" dialog, the banner), or goes on with what stopped half way. */
-  const takeScoring = async () => {
-    if (!db) return;
+  /**
+   * Takes scoring from the other device (the "taken" dialog, the banner), or goes on with what stopped half way.
+   * Returns whether the match on screen may be scored here now.
+   */
+  const takeScoring = async (): Promise<boolean> => {
+    if (!db) return false;
     setClaimBusy(true);
     setRefreshFailed(false);
     try {
       const followUp = await db.syncManager.takeScoring(matchId);
       if (followUp === "not-claimed") {
         toast({ variant: "destructive", title: tSync("claim.takeOverFailed") });
-        return;
+        return false;
       }
       setClaimPrompt(null);
       if (followUp === "two-scores") {
-        setChoosing(true);
-        return;
+        setChoosing("asked");
+        return false;
       }
       if (followUp === "refresh-failed") {
         setRefreshFailed(true);
         toast({ variant: "destructive", title: tSync("claim.refreshFailed") });
-        return;
+        return false;
       }
       await showMatch();
       await askIfNobodyScores();
+      return true;
     } catch (error) {
       if (isClaimForbidden(error)) {
         setClaimPrompt({ kind: "forbidden" });
-        return;
+        return false;
       }
       console.warn("Taking scoring failed, the server can't be reached:", error);
       setClaimPrompt({ kind: "offline" });
+      return false;
     } finally {
       setClaimBusy(false);
     }
@@ -446,7 +478,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   /** The score choice ended: the match on this device is settled, and shown again if it changed (see `settled$`). */
   const onChoiceOver = async (chosen: Chosen | null) => {
-    setChoosing(false);
+    setChoosing(null);
     if (chosen === "put-aside") {
       toast({ title: tSync("choice.goneAside"), description: tSync("choice.goneAsideDetails") });
       router.push(routes.matches());
@@ -456,20 +488,23 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     await askIfNobodyScores();
   };
 
-  /** The "offline" dialog: scores here without knowing who else does; the match is settled once the server answers. */
-  const scoreOffline = async () => {
-    if (!db) return;
+  /**
+   * The "offline" dialog: scores here without knowing who else does; the match is settled once the server answers.
+   * Returns whether it may be scored here now.
+   */
+  const scoreOffline = async (): Promise<boolean> => {
+    if (!db) return false;
     setClaimBusy(true);
     try {
       await db.syncManager.claimMatchOffline(matchId);
       const claim = (await db.syncManager.tracked.entry(matchId))?.claim;
       setClaimPrompt(null);
       // Still not this device's to score: say so instead of closing the prompt as if nothing happened.
-      if (offlineConfirmFollowUp(claim) === "needs-connection") {
-        toast({ variant: "destructive", title: tSync("claim.takeBackNeedsConnection") });
-      }
+      const needsConnection = offlineConfirmFollowUp(claim) === "needs-connection";
+      if (needsConnection) toast({ variant: "destructive", title: tSync("claim.takeBackNeedsConnection") });
       // The match may have reached this device while the question was on screen.
       await showMatch();
+      return !needsConnection;
     } finally {
       setClaimBusy(false);
     }
@@ -688,6 +723,78 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     }
   };
 
+  // Closing a match no team has won yet: the confirmation is kept here, so it survives turning the phone.
+  const [closeOpen, setCloseOpen] = useState(false);
+  // Scoring got blocked with the confirmation open: nothing may be written any more, so close it.
+  if (scoringBlocked && closeOpen) setCloseOpen(false);
+  const askToClose = () => {
+    if (!history.isBusy()) setCloseOpen(true);
+  };
+
+  const handleCloseMatch = async () => {
+    if (!db || scoringBlocked || history.isBusy()) return;
+    try {
+      setMatchState(await history.executeCommand(new CloseMatchCommand(matchState, db), matchState, record));
+    } catch (error) {
+      if (await explainRefusal(error)) return;
+      console.error("Failed to close the match:", error);
+      toast({ variant: "destructive", title: t("live.close.failed") });
+    }
+  };
+
+  const interrupted = !!matchState.match && isInterruptedMatch(matchState.match);
+  const [resuming, setResuming] = useState(false);
+
+  /** Scoring is on this device: puts the match back in progress, and on screen as this device has it now. */
+  const reopenMatch = async (isCurrent: () => boolean) => {
+    if (!db || !isCurrent()) return;
+    setResuming(true);
+    try {
+      await resumeInterruptedMatch(db, matchId, record);
+      await showMatch();
+    } catch (error) {
+      if (await explainRefusal(error)) return;
+      console.error("Failed to resume the match:", error);
+      toast({ variant: "destructive", title: t("live.interrupted.failed") });
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  /** The Resume button: asks for scoring like opening a match in progress does, then puts this one back in progress. */
+  const handleResume = async () => {
+    if (!db || scoringBlocked || resuming) return;
+    const load = latestLoad.current;
+    const isCurrent = () => latestLoad.current === load;
+    // Recorded beside the other score, like any action, until a person chooses.
+    if (twoScores) return reopenMatch(isCurrent);
+    setResuming(true);
+    resumeAsked.current = true;
+    try {
+      await ensureScorerClaim(SERVER_CHECK_BUDGET_MS, isCurrent, () => reopenMatch(isCurrent));
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  /** Cancelling the claim prompt leaves a match in progress; a closed one stays on screen, closed. */
+  const cancelClaim = () => {
+    if (!interrupted) return router.push(routes.matches());
+    latestLoad.current += 1;
+    resumeAsked.current = false;
+    setClaimPrompt(null);
+  };
+
+  /** The claim prompt answered yes: goes on with the Resume button when it opened the prompt. */
+  const confirmClaim = async () => {
+    const reopens = resumeAsked.current;
+    // The answer given here is the one that counts, not a late one of the server.
+    if (reopens) latestLoad.current += 1;
+    const load = latestLoad.current;
+    const isOurs = await (claimPrompt?.kind === "taken" ? takeScoring() : scoreOffline());
+    if (isOurs && reopens) await reopenMatch(() => latestLoad.current === load);
+  };
+
   const handleUndo = async () => {
     if (history.isBusy()) return;
     try {
@@ -774,14 +881,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     return null;
   };
   // Doesn't keep this device from scoring: shown above everything else.
-  const twoScoresNotice = twoScores && <TwoScoresBanner onOpen={() => setChoosing(true)} />;
+  const twoScoresNotice = twoScores && <TwoScoresBanner onOpen={() => setChoosing("asked")} />;
 
   const claimDialog = choosing && db ? (
     <ScoreChoiceDialog
       matchId={matchId}
       manager={db.syncManager}
+      byItself={choosing === "by-itself"}
       onLater={() => {
-        setChoosing(false);
+        setChoosing(null);
         setRefreshFailed(settling);
       }}
       onOver={(chosen) => void onChoiceOver(chosen)}
@@ -790,27 +898,37 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     <ScorerClaimDialog
       prompt={otherAccount ? null : claimPrompt}
       busy={claimBusy}
-      onCancel={() => router.push(routes.matches())}
-      onConfirm={() => void (claimPrompt?.kind === "taken" ? takeScoring() : scoreOffline())}
+      onCancel={cancelClaim}
+      onConfirm={() => void confirmClaim()}
     />
   );
 
   if (matchState.match.status === "completed") {
+    const claimNotice = renderClaimNotice();
+    const { home_score, away_score } = matchState.match;
     return (
       <div className="space-y-1">
         {twoScoresNotice}
-        {renderClaimNotice()}
+        {claimNotice}
         {claimDialog}
         <div className="w-full ml-auto">
           <MatchScoreDetails
-            match={matchState.match}
+            match={interrupted ? { ...matchState.match, home_score: home_score ?? 0, away_score: away_score ?? 0 } : matchState.match}
             sets={matchState.sets}
             homeTeam={homeTeam}
             awayTeam={awayTeam}
           />
         </div>
 
-        {undoAvailable && (
+        {interrupted && (
+          <InterruptedMatchPanel
+            blocked={!!claimNotice}
+            onUndo={undoAvailable ? () => void handleUndo() : undefined}
+            onResume={() => void handleResume()}
+            resuming={resuming}
+          />
+        )}
+        {!interrupted && undoAvailable && (
           <div className="flex justify-center py-2">
             <Button variant="outline" data-testid="undo-btn" onClick={() => void handleUndo()}>
               <RotateCcw className="h-4 w-4 mr-2" />
@@ -971,6 +1089,8 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     );
   };
 
+  const onCloseMatch = scoringBlocked ? undefined : askToClose;
+
   // Calculate grid columns for desktop/tablet
   const gridTemplateColumns = showDesktopPanel
     ? [
@@ -1033,6 +1153,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
                 setShowDesktopPanel(false);
                 setNavExpanded(false);
               }}
+              onCloseMatch={onCloseMatch}
             />
           </nav>
 
@@ -1070,6 +1191,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
                   onTogglePanel={() => setShowMobileDrawer(!showMobileDrawer)}
                   isMobile={false}
                   isLandscape={true}
+                  onCloseMatch={onCloseMatch}
                 />
               </nav>
 
@@ -1103,6 +1225,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
                   showPanel={showMobileDrawer}
                   onTogglePanel={() => setShowMobileDrawer(!showMobileDrawer)}
                   isMobile={true}
+                  onCloseMatch={onCloseMatch}
                 />
               </nav>
 
@@ -1131,6 +1254,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       </div>
 
       {claimDialog}
+
+      <CloseMatchDialog
+        open={closeOpen}
+        onOpenChange={setCloseOpen}
+        state={matchState}
+        homeName={homeTeam.name}
+        awayName={awayTeam.name}
+        onConfirm={() => void handleCloseMatch()}
+      />
 
       {managedTeam && (
         <LatePlayerDialog

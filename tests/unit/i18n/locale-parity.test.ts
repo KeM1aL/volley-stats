@@ -38,7 +38,20 @@ const REQUIRED_KEYS: Record<string, string[]> = {
     "live.latePlayer.none",
     "live.latePlayer.added",
     "live.latePlayer.addError",
+    "live.close.button",
+    "live.close.title",
+    "live.close.currentSet",
+    "live.close.finishedSets",
+    "live.close.unfinishedSet",
+    "live.close.statistics",
+    "live.close.resumeLater",
+    "live.close.failed",
+    "live.interrupted.description",
+    "live.interrupted.resume",
+    "live.interrupted.failed",
   ],
+  "enums.json": ["matchStatus.interrupted"],
+  "report.json": ["interrupted"],
 };
 
 const flatten = (value: unknown, prefix = ""): string[] =>

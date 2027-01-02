@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type Locale } from "@/lib/i18n/config";
 
 /** Bump when the report's layout or metrics change, so earlier copies are not reused. */
-export const REPORT_VERSION = 1;
+export const REPORT_VERSION = 2;
 
 export const isLocale = (value: string | null | undefined): value is Locale =>
   !!value && (SUPPORTED_LOCALES as readonly string[]).includes(value);

@@ -285,6 +285,21 @@
         "archived": "Ce match est archivé. Restaurez-le depuis la liste des matchs pour le marquer.",
         "unknown": "Vérifiez votre connexion et rouvrez-le."
       }
+    },
+    "close": {
+      "button": "Arrêter le match",
+      "title": "Arrêter le match ?",
+      "currentSet": "Set {number} en cours : {home} – {away}",
+      "finishedSets": "Les sets terminés restent gagnés.",
+      "unfinishedSet": "Personne ne gagne le set en cours ; ses points sont conservés.",
+      "statistics": "Le match compte dans les statistiques des joueurs, mais ni comme victoire ni comme défaite.",
+      "resumeLater": "Vous pourrez le reprendre plus tard.",
+      "failed": "Le match n'a pas pu être arrêté. Veuillez réessayer."
+    },
+    "interrupted": {
+      "description": "Le match s'est arrêté avant qu'une équipe ne le gagne. Il ne compte ni comme victoire ni comme défaite.",
+      "resume": "Reprendre le match",
+      "failed": "Le match n'a pas pu être repris. Veuillez réessayer."
     }
   },
   "stats": {

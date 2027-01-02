@@ -285,6 +285,21 @@
         "archived": "Este partido está archivado. Restáurelo desde la lista de partidos para anotarlo.",
         "unknown": "Comprueba tu conexión y vuelve a abrirlo."
       }
+    },
+    "close": {
+      "button": "Parar el partido",
+      "title": "¿Parar el partido?",
+      "currentSet": "Set {number} en curso: {home} – {away}",
+      "finishedSets": "Los sets terminados siguen ganados.",
+      "unfinishedSet": "Nadie gana el set en curso; sus puntos se conservan.",
+      "statistics": "El partido cuenta en las estadísticas de los jugadores, pero ni como victoria ni como derrota.",
+      "resumeLater": "Podrás reanudarlo más tarde.",
+      "failed": "No se pudo parar el partido. Inténtalo de nuevo."
+    },
+    "interrupted": {
+      "description": "El partido se paró antes de que un equipo lo ganara. No cuenta ni como victoria ni como derrota.",
+      "resume": "Reanudar el partido",
+      "failed": "No se pudo reanudar el partido. Inténtalo de nuevo."
     }
   },
   "stats": {

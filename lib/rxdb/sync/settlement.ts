@@ -40,7 +40,7 @@ export interface ServerRecord {
   rows: MatchRecord;
   /** What tells the server which match was read (`seenOf`); null when a row came without a time it was written. */
   seen: string | null;
-  /** The same without the match row, which a claim changes. */
+  /** The score it shows: the same, but of the match row, which a claim changes, only how the match stands. */
   version: string;
   rules: ScoringRules | null;
 }
@@ -68,7 +68,9 @@ export async function readServerRecord(
     const formatId = raw.matches[0]?.match_format_id;
     const rules = formatId ? await db.match_formats.findOne(formatId).exec() : null;
     const rows = eachTable((table) => raw[table].map((row) => toLocalRow(db[table] as unknown as RxCollection<any>, row)));
-    return { holder, rows, seen: await seenOf(raw), version: (await seenOf({ ...raw, matches: [] })) ?? "", rules };
+    const standing = raw.matches.map((match) => `${match.status}/${match.home_score}/${match.away_score}`);
+    const version = [await seenOf({ ...raw, matches: [] }), ...standing].join("\n");
+    return { holder, rows, seen: await seenOf(raw), version, rules };
   }
   throw new Error("the match keeps changing on the server");
 }
@@ -140,7 +142,7 @@ export async function hasUnsent(db: LocalDatabase, pending: PendingChanges, matc
   return entries.some((entry) => !loose.has(entry.doc_id));
 }
 
-/** Names the two scores as they are shown: every row and its version, but not the match row, which a claim changes. */
+/** Names the two scores as they are shown: every row and its version, but not the match row here, whose entry tells. */
 export function shownScores(server: ServerRecord, { rows, entries }: LocalRecord): Promise<string> {
   const lines = entries.map((entry) => `unsent/${entry.id}/${entry.doc_updated_at}`);
   for (const table of MATCH_COLLECTIONS) {

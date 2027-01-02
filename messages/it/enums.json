@@ -28,7 +28,8 @@
   "matchStatus": {
     "upcoming": "Prossimo",
     "live": "In corso",
-    "completed": "Completato"
+    "completed": "Completato",
+    "interrupted": "Interrotto"
   },
   "championshipType": {
     "regional": "Regionale",

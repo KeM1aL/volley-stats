@@ -285,6 +285,21 @@
         "archived": "Questa partita è archiviata. Ripristinala dall'elenco delle partite per segnarla.",
         "unknown": "Controlla la connessione e riaprila."
       }
+    },
+    "close": {
+      "button": "Ferma la partita",
+      "title": "Fermare la partita?",
+      "currentSet": "Set {number} in corso: {home} – {away}",
+      "finishedSets": "I set terminati restano vinti.",
+      "unfinishedSet": "Nessuno vince il set in corso; i suoi punti restano salvati.",
+      "statistics": "La partita conta nelle statistiche dei giocatori, ma né come vittoria né come sconfitta.",
+      "resumeLater": "Potrai riprenderla più tardi.",
+      "failed": "Non è stato possibile fermare la partita. Riprova."
+    },
+    "interrupted": {
+      "description": "La partita si è fermata prima che una squadra la vincesse. Non conta né come vittoria né come sconfitta.",
+      "resume": "Riprendi la partita",
+      "failed": "Non è stato possibile riprendere la partita. Riprova."
     }
   },
   "stats": {

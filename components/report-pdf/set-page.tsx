@@ -4,7 +4,7 @@ import { ZONES } from "@/lib/report/metrics/zones";
 import { commentNumbers } from "./charts/geometry";
 import { Timeline } from "./charts/timeline";
 import { Court } from "./court";
-import { homeAway, playerLabel, pressureItems, teamName, type ReportT } from "./format";
+import { homeAway, playerLabel, pressureItems, teamName, unfinishedLabel, type ReportT } from "./format";
 import { Footer, Stat } from "./parts";
 import { EventTable, PlayerTable, ServerTable } from "./tables";
 import { styles } from "./theme";
@@ -14,7 +14,7 @@ export function SetPage({ model, set, t, locale }: { model: MatchReportModel; se
   const comments = set.events.filter((e) => e.type === "comment");
   const sides = `${model.us.name} / ${model.them.name}`;
   const status = [
-    set.winner ? t("set.winner", { team: teamName(model, set.winner) }) : t("inProgress"),
+    set.winner ? t("set.winner", { team: teamName(model, set.winner) }) : unfinishedLabel(model, t),
     set.durationMinutes !== null ? t("minutes", { minutes: set.durationMinutes }) : null,
     t("set.firstServer", { team: teamName(model, set.firstServer) }),
   ].filter(Boolean);

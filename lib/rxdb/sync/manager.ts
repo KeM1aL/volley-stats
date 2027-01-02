@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { BehaviorSubject, combineLatest, distinctUntilChanged, filter, firstValueFrom, map, merge, of, Subject, timeout, type Observable, type Subscription } from "rxjs";
 import { nativeSha256, type RxCollection, type RxDocumentData } from "rxdb";
 import type { MatchState } from "@/lib/commands/command";
+import { shownMatchStatus } from "@/lib/matches/interrupted";
 import { readScoreState, showsStoredScore } from "@/lib/matches/live-score-state";
 import type { User } from "@/lib/types";
 import type { LocalDatabase } from "../collections";
@@ -96,9 +97,12 @@ export interface Settlement {
 
 /** The two scores of a match scored on two devices, for the person who chooses. */
 export interface BothScores {
-  /** `incomplete`: the first download of the match never finished here. */
-  here: ScoreSummary & { incomplete: boolean };
-  server: ScoreSummary & { holder: ScorerInfo };
+  /**
+   * `status`: how the match is shown with this score, which comes with it (enums.matchStatus). `incomplete`: the first
+   * download of the match never finished here.
+   */
+  here: ScoreSummary & { status: string; incomplete: boolean };
+  server: ScoreSummary & { status: string; holder: ScorerInfo };
   /** An advice, never a decision. */
   fuller: Side;
   /** Names both scores exactly as shown. */
@@ -705,9 +709,11 @@ export class SyncManager {
     const isOurs = server.holder.deviceId === (await this.deviceId);
     const nobody = { ...server.holder, deviceId: null, userId: null, name: null, deviceLabel: null, claimedAt: null };
     const other = isOurs ? (otherScorer(await this.tracked.entry(matchId)) ?? nobody) : server.holder;
+    const [theirs] = server.rows.matches;
+    const statusOf = (match = theirs) => (match ? shownMatchStatus({ ...match, match_formats: server.rules }) : "");
     return {
-      here: { ...summarize(local.rows), incomplete },
-      server: { ...summarize(server.rows), holder: other },
+      here: { ...summarize(local.rows), status: statusOf(local.rows.matches[0]), incomplete },
+      server: { ...summarize(server.rows), status: statusOf(), holder: other },
       fuller: isFuller && !incomplete ? "here" : "server",
       seen,
     };

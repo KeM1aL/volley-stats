@@ -1,6 +1,7 @@
 {
   "title": "Match report",
   "inProgress": "In progress",
+  "interrupted": "Interrupted",
   "noData": "No rallies have been recorded yet.",
   "page": "Page {page} / {total}",
   "unknownPlayer": "Unknown player",
