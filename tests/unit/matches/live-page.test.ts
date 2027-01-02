@@ -384,9 +384,14 @@ describe("the live page and an interrupted match", () => {
     device.goOnline();
     await waitFor(async () => (await claim()) === "two-scores");
     await open("choice");
+    expect(shown.get("choice")!.byItself).toBe(true);
     shown.get("choice")!.onLater();
-    await appears("tracker");
-    expect(shown.has("twoScores")).toBe(true);
+    await waitFor(() => shown.has("tracker") && !shown.has("choice"));
+    shown.get("twoScores")!.onOpen();
+    await appears("choice");
+    expect(shown.get("choice")!.byItself).toBe(false);
+    shown.get("choice")!.onLater();
+    await waitFor(() => !shown.has("choice"));
 
     sidebars()[0].onCloseMatch();
     await shown.get("closeDialog")!.onConfirm();

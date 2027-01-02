@@ -204,7 +204,7 @@ Stopped at any point, the match is found in `two-scores` or `settling` at the ne
 
 **A match that is gone from the server** (`P0002`): its score can't go anywhere. The dialog says so, and offers to put it aside (`putGoneAside`): stored first, then its entries go and the match isn't tracked any more.
 
-The live page ([score-choice-dialog.tsx](../../components/sync/score-choice-dialog.tsx)) opens the choice by itself once, also on a finished match, then from a banner above the scoring controls. **Decide later** changes nothing: scoring goes on, and what is scored counts the next time. Anywhere else a toast says it, and the badge links to the match.
+The live page ([score-choice-dialog.tsx](../../components/sync/score-choice-dialog.tsx)) opens the choice by itself once, also on a finished match, as soon as both scores are read (there may be nothing to choose after all), then from a banner above the scoring controls. **Decide later** changes nothing: scoring goes on, and what is scored counts the next time. Anywhere else a toast says it, and the badge links to the match.
 
 **Reading the server's score** (`readServerRecord`). The tables are read apart, so the server is asked first when the match last changed (`get_match_scorer`, `last_activity_at`); a row read with a later `_modified` means that a write crossed the reading, and all of it is read again, four times at most. `_modified` is the time its transaction **started**: a write that started before the question and is committed after the tables were read isn't seen. That is why nothing rests on one reading: the match is read again after the claim, the function refuses when the match isn't the one that was read, and a replacement only counts as done once the server was read again.
 

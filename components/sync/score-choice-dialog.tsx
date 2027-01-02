@@ -137,11 +137,14 @@ export function ScoreChoicePanel({
 export function ScoreChoiceDialog({
   matchId,
   manager,
+  byItself,
   onLater,
   onOver,
 }: {
   matchId: string;
   manager: SyncManager;
+  /** Nobody asked for it: it shows nothing before the scores are read, as there may be nothing to choose after all. */
+  byItself: boolean;
   /** Closed without choosing. */
   onLater: () => void;
   /** Nothing is left to choose. `chosen`: what this person just did (null: it settled otherwise). */
@@ -153,6 +156,8 @@ export function ScoreChoiceDialog({
   const [confirming, setConfirming] = useState<Side | null>(null);
   const [keeping, setKeeping] = useState(false);
   const [reads, setReads] = useState(0);
+  const [open, setOpen] = useState(!byItself);
+  if (!open && (!byItself || view || !isOnline)) setOpen(true);
   // Always the caller's latest one, without reading the scores again when it changes.
   const over = useRef(onOver);
   useEffect(() => {
@@ -195,7 +200,7 @@ export function ScoreChoiceDialog({
   };
 
   return (
-    <AlertDialog open onOpenChange={(open) => !open && !keeping && onLater()}>
+    <AlertDialog open={open} onOpenChange={(stays) => !stays && !keeping && onLater()}>
       <ScoreChoicePanel
         view={isOnline ? view : withoutConnection(view)}
         confirming={isOnline ? confirming : null}

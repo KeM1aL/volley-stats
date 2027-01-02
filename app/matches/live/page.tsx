@@ -161,12 +161,12 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
   const lost = tracked?.claim === "lost";
   // Scored here and on another device: this one goes on recording, and nothing is sent until a person chooses.
   const twoScores = tracked?.claim === "two-scores" && tracked.userId === userId;
-  const [choosing, setChoosing] = useState(false);
-  // By itself once, each time the match gets there or is opened there; then from the banner.
+  // By itself once, each time the match gets there or is opened there; then when the person asks for it.
+  const [choosing, setChoosing] = useState<"by-itself" | "asked" | null>(null);
   const [wasTwoScores, setWasTwoScores] = useState(false);
   if (twoScores !== wasTwoScores && tracked?.claim !== "settling") {
     setWasTwoScores(twoScores);
-    setChoosing(twoScores);
+    setChoosing(twoScores ? "by-itself" : null);
   }
   // Asked and read here once: the banner is on the page twice (desktop and mobile panels).
   const replaced = !!tracked?.replaced;
@@ -452,7 +452,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
       }
       setClaimPrompt(null);
       if (followUp === "two-scores") {
-        setChoosing(true);
+        setChoosing("asked");
         return false;
       }
       if (followUp === "refresh-failed") {
@@ -478,7 +478,7 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
 
   /** The score choice ended: the match on this device is settled, and shown again if it changed (see `settled$`). */
   const onChoiceOver = async (chosen: Chosen | null) => {
-    setChoosing(false);
+    setChoosing(null);
     if (chosen === "put-aside") {
       toast({ title: tSync("choice.goneAside"), description: tSync("choice.goneAsideDetails") });
       router.push(routes.matches());
@@ -881,14 +881,15 @@ function LiveMatchPage({ matchId }: { matchId: string }) {
     return null;
   };
   // Doesn't keep this device from scoring: shown above everything else.
-  const twoScoresNotice = twoScores && <TwoScoresBanner onOpen={() => setChoosing(true)} />;
+  const twoScoresNotice = twoScores && <TwoScoresBanner onOpen={() => setChoosing("asked")} />;
 
   const claimDialog = choosing && db ? (
     <ScoreChoiceDialog
       matchId={matchId}
       manager={db.syncManager}
+      byItself={choosing === "by-itself"}
       onLater={() => {
-        setChoosing(false);
+        setChoosing(null);
         setRefreshFailed(settling);
       }}
       onOver={(chosen) => void onChoiceOver(chosen)}
