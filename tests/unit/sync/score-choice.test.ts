@@ -29,11 +29,13 @@ const summary = (points: number): ScoreSummary => ({
   events: 2,
   lastActionAt: "2026-10-07T10:00:00.000Z",
 });
-const aChoice = (overrides: { here?: Partial<BothScores["here"]>; fuller?: Side } = {}): BothScores => ({
-  here: { ...summary(17), incomplete: false, ...overrides.here },
+const aChoice = (overrides: { here?: Partial<BothScores["here"]>; server?: Partial<BothScores["server"]>; fuller?: Side } = {}): BothScores => ({
+  here: { ...summary(17), status: "live", incomplete: false, ...overrides.here },
   server: {
     ...summary(21),
+    status: "live",
     holder: { deviceId: "b", userId: "u2", name: "Sam", deviceLabel: "iPad", claimedAt: null, lastActivityAt: "2026-10-07T10:05:00.000Z" },
+    ...overrides.server,
   },
   fuller: overrides.fuller ?? "server",
   seen: "seen",
@@ -76,6 +78,15 @@ describe("the two scores on screen", () => {
     const html = render({ view: view({ scores: aChoice({ fuller: "here" }) }) });
     expect(first(html)).toBe("here");
     expect(html.match(/Most complete/g)).toHaveLength(1);
+  });
+
+  it("says how the match stands with each score, when one of them was closed before its end", () => {
+    const status = (html: string, side: Side) => new RegExp(`"score-choice-status-${side}">([^<]*)<`).exec(html)?.[1];
+    expect(render({})).not.toContain("score-choice-status");
+    const closedHere = render({ view: view({ scores: aChoice({ here: { status: "interrupted" } }) }) });
+    expect([status(closedHere, "here"), status(closedHere, "server")]).toEqual(["Interrupted", "Live"]);
+    const closedThere = render({ view: view({ scores: aChoice({ server: { status: "interrupted" } }) }) });
+    expect([status(closedThere, "here"), status(closedThere, "server")]).toEqual(["Live", "Interrupted"]);
   });
 
   it("says when the start of the match was not downloaded here", () => {

@@ -187,7 +187,7 @@ Every state is brought up to date by `settle` in [manager.ts](../../lib/rxdb/syn
 
 Two calls of `SyncManager`, in any tab:
 
-- `readBothScores(matchId)`: both scores in numbers, who holds the other one, `incomplete` when the first download of the match never finished here, `fuller` (an advice: a match won beats one that isn't, then the most rallies; equal: the server's) and `seen`, which names every row of both exactly as shown. `null`: nothing is left to choose. Throws when the server can't be read.
+- `readBothScores(matchId)`: both scores in numbers, how the match stands with each (`status`, which the dialog shows when one of them was closed before its end: it comes with the score that is kept), who holds the other one, `incomplete` when the first download of the match never finished here, `fuller` (an advice: a match won beats one that isn't, then the most rallies; equal: the server's) and `seen`, which names every row of both exactly as shown. `null`: nothing is left to choose. Throws when the server can't be read.
 - `keepScore(matchId, side, seen)`: keeps one side. `changed`, with the new numbers: a score isn't what was shown any more, and nothing was kept. Throws when the server can't be read or refuses, or when the storage of the device is full: nothing changed then, on either side, unless `isSettling` (below).
 
 A failure leaves `two-scores`, and scoring usable at once, offline too: `settling` is only noted once the score is put aside, and the state comes back when something is still unsent. A full storage is named as such.

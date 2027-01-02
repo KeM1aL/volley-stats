@@ -30,7 +30,10 @@ function Numbers({ summary }: { summary: ScoreSummary }) {
 
 function ScoreCard({ side, scores, onKeep }: { side: Side; scores: BothScores; onKeep: (side: Side) => void }) {
   const t = useTranslations("sync");
+  const ts = useTranslations("enums.matchStatus");
   const { here, server } = scores;
+  // The numbers don't tell a match closed before its end from the same one in progress.
+  const showsStatus = [here.status, server.status].includes("interrupted");
   const owner = side === "here" ? t("choice.thisDevice") : (server.holder.name ?? t("choice.anotherDevice"));
   return (
     <section className="flex flex-col gap-2 rounded-lg border p-3" data-testid={`score-choice-${side}`}>
@@ -45,6 +48,11 @@ function ScoreCard({ side, scores, onKeep }: { side: Side; scores: BothScores; o
           </Badge>
         )}
       </div>
+      {showsStatus && (
+        <p className="text-sm font-medium" data-testid={`score-choice-status-${side}`}>
+          {ts(scores[side].status)}
+        </p>
+      )}
       {/* Above the numbers: on a small screen in landscape, what is under them has to be scrolled to. */}
       {side === "server" && (
         <p className="text-xs text-muted-foreground">
